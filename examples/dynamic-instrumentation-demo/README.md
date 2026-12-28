@@ -183,7 +183,8 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" \
 
 `-include-values` shows the agent captured arguments such as the coupon code. The
 demo data is synthetic; leave the flag out for services that handle real data. See
-the [`obi-mcp` documentation](../../cmd/obi-mcp/README.md).
+the [`obi-mcp` documentation](../../cmd/obi-mcp/README.md), which also covers
+Kubernetes.
 
 ## Splunk presentation
 

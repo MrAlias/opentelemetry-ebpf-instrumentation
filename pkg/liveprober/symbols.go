@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 
@@ -29,6 +30,8 @@ type ProcessInfo struct {
 	ServiceName      string `json:"service_name"`
 	ServiceNamespace string `json:"service_namespace"`
 	Language         string `json:"language,omitempty"`
+	// Metadata uses the names of the service selector fields as keys.
+	Metadata map[string]string `json:"metadata,omitempty"`
 	// Ready reports whether probes can attach now instead of staying pending.
 	Ready bool `json:"ready"`
 }
@@ -44,7 +47,7 @@ func (m *Manager) symbolQueries(criteria services.GlobDefinitionCriteria) []symb
 	defer m.mu.Unlock()
 	var queries []symbolQuery
 	for _, pid := range m.matchingPIDsLocked(criteria) {
-		service := m.services[pid]
+		service := m.serviceLocked(pid)
 		query := symbolQuery{
 			result: ProcessSymbols{
 				PID: pid, ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace,
@@ -131,11 +134,11 @@ func (m *Manager) processSnapshot(criteria services.GlobDefinitionCriteria) []Pr
 		if len(criteria) != 0 && !match(criteria) {
 			continue
 		}
-		service := m.services[pid]
+		service := m.serviceLocked(pid)
 		_, ready := m.targets[pid]
 		processes = append(processes, ProcessInfo{
 			PID: pid, ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace,
-			Language: service.language, Ready: ready,
+			Language: service.language, Metadata: maps.Clone(m.metadata[pid]), Ready: ready,
 		})
 	}
 	slices.SortFunc(processes, func(a, b ProcessInfo) int { return a.PID - b.PID })

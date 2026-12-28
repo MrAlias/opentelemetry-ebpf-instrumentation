@@ -105,6 +105,7 @@ type Manager struct {
 	symbols        SymbolResolver
 	rules          map[string]ruleState
 	matches        map[int]ProcessMatcher
+	metadata       map[int]map[string]string
 	services       map[int]dynamicService
 	dynamic        map[dynamicKey]*dynamicAttachment
 	suppressed     map[dynamicKey]bool
@@ -129,8 +130,9 @@ type Manager struct {
 func New() *Manager {
 	return &Manager{
 		metrics: imetrics.NoopReporter{},
-		rules:   map[string]ruleState{}, matches: map[int]ProcessMatcher{}, services: map[int]dynamicService{},
-		dynamic: map[dynamicKey]*dynamicAttachment{}, suppressed: map[dynamicKey]bool{},
+		rules:   map[string]ruleState{}, matches: map[int]ProcessMatcher{}, metadata: map[int]map[string]string{},
+		services: map[int]dynamicService{},
+		dynamic:  map[dynamicKey]*dynamicAttachment{}, suppressed: map[dynamicKey]bool{},
 		actions: map[dynamicKey]*actionAttachment{}, now: time.Now,
 		changed: make(chan struct{}, 1), updated: make(chan struct{}), maxProbes: 1024, requestTimeout: 10 * time.Second,
 
@@ -166,6 +168,7 @@ func (m *Manager) UnregisterTarget(pid int) {
 	m.detachTargetLocked(pid, "target_gone")
 	delete(m.targets, pid)
 	delete(m.matches, pid)
+	delete(m.metadata, pid)
 	delete(m.services, pid)
 	for key := range m.suppressed {
 		if key.pid == pid {
@@ -359,6 +362,7 @@ func (m *Manager) Close() error {
 	clear(m.rules)
 	clear(m.targets)
 	clear(m.matches)
+	clear(m.metadata)
 	clear(m.services)
 	clear(m.suppressed)
 	clear(m.lastGeneration)

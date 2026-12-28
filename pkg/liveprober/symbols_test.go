@@ -161,6 +161,7 @@ func TestSymbolsCanceledRequestSkipsResolution(t *testing.T) {
 func TestListProcessesOverHTTP(t *testing.T) {
 	m, _ := dynamicManager(t)
 	m.SetService(123, svc.Attrs{UID: svc.UID{Name: "checkout", Namespace: "demo"}, SDKLanguage: svc.InstrumentableGolang})
+	m.SetProcessMetadata(123, map[string]string{"k8s_namespace": "shop"})
 	m.ObserveProcess(124, func(services.GlobDefinitionCriteria) bool { return false })
 	list := func(query string) []ProcessInfo {
 		request := httptest.NewRequest(http.MethodGet, "/v1/dynamic-instrumentation/processes"+query, nil)
@@ -177,7 +178,19 @@ func TestListProcessesOverHTTP(t *testing.T) {
 	require.Len(t, processes, 2)
 	require.Equal(t, "checkout", processes[0].ServiceName)
 	require.Equal(t, "go", processes[0].Language)
+	require.Equal(t, map[string]string{"k8s_namespace": "shop"}, processes[0].Metadata)
 	require.True(t, processes[0].Ready)
 	require.False(t, processes[1].Ready)
 	require.Len(t, list("?service="+url.QueryEscape(`[{"target_pids":[123]}]`)), 1)
+}
+
+func TestServiceNameFollowsLateMetadata(t *testing.T) {
+	m, tracer := dynamicManager(t)
+	service := svc.Attrs{UID: svc.UID{Name: "node"}}
+	require.NoError(t, m.RegisterTarget(123, 1, tracer, func() svc.Attrs { return service }))
+	m.SetService(123, service)
+	require.Equal(t, "node", m.ListProcesses(nil)[0].ServiceName)
+
+	service.UID.Name = "inventory"
+	require.Equal(t, "inventory", m.ListProcesses(nil)[0].ServiceName)
 }

@@ -20,12 +20,49 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" \
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `-obi-url` | `http://127.0.0.1:8089` | Comma-separated OBI API URLs. |
-| `-tempo-url` | none | Tempo query API. Without it the trace tools are not offered. |
+| `-tempo-url` | none | Tempo query API. Without it the trace tools need an OBI from `install_obi`. |
 | `-include-values` | `false` | Show captured function arguments and results to the agent. |
 
-OBI instances do not forward rules to each other. In a DaemonSet, list the URL of
-every node that can run the service. The tools query all of them and report the ones
-that do not answer.
+OBI instances do not forward rules to each other. Outside Kubernetes, list the URL
+of every OBI that can run the service. The tools query all of them and report the
+ones that do not answer.
+
+## Kubernetes
+
+With `-kubernetes`, the server uses your kubeconfig to find the OBI pod on every node
+and reaches its API through the Kubernetes API server, like `kubectl port-forward`.
+With `-obi-image`, the agent can also install and remove OBI.
+
+Published OBI images do not have the dynamic instrumentation API yet. Build this
+branch and push it to a registry that your cluster can pull from:
+
+```sh
+docker build -t registry.example.com/obi:dynamic .
+docker push registry.example.com/obi:dynamic
+claude mcp add obi -- "$PWD/bin/obi-mcp" -kubernetes \
+  -kube-context staging -obi-image registry.example.com/obi:dynamic
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-kubernetes` | `false` | Find OBI in a cluster. Cannot be combined with `-obi-url`. |
+| `-kube-context` | current context | Kubeconfig context to use. |
+| `-obi-namespace` | `obi-mcp` | Namespace of the OBI pods and of an installation. |
+| `-obi-selector` | `app.kubernetes.io/name=obi` | Labels of the OBI pods. |
+| `-obi-image` | none | OBI image. Offers the install and uninstall tools. |
+| `-otlp-endpoint` | none | OTLP gRPC endpoint for traces, instead of a temporary Tempo. |
+
+`install_obi` takes the namespaces to observe and creates a namespace with:
+
+- OBI as a privileged DaemonSet on every node, with a cluster role that can read
+  pods, services, nodes, and replica sets.
+- A temporary Tempo that loses its traces when its pod stops. With `-otlp-endpoint`,
+  set `-tempo-url` to read the traces from your own Tempo instead.
+
+`uninstall_obi` removes all of it. Your kubeconfig user needs to be able to create
+those objects, and to use `pods/portforward` in that namespace. To use an OBI that is
+already installed, set `-obi-namespace` and `-obi-selector`, and have it listen on port
+8089. Its API can listen on `127.0.0.1` only.
 
 ## Tools
 
@@ -40,6 +77,14 @@ that do not answer.
 | `get_trace` | Read one trace as a span tree. |
 | `analyze_functions` | Duration, self time, and share of the request per function. |
 
+On Kubernetes:
+
+| Tool | Purpose |
+| --- | --- |
+| `installation_status` | The connected cluster and the state of OBI on each node. |
+| `install_obi` | Install OBI for the given namespaces. Needs `-obi-image`. |
+| `uninstall_obi` | Remove what `install_obi` created. Needs `-obi-image`. |
+
 The server also sends the agent a recommended workflow and offers a `troubleshoot`
 prompt that takes a description of the problem.
 
@@ -53,4 +98,7 @@ prompt that takes a description of the problem.
   span attributes, including `url.full`, database statements and
   `exception.message`, are always returned and can also hold sensitive data.
 - The OBI API has no authentication. Anyone who can reach it can do what this server
-  does. Keep it on a trusted network, for example behind `kubectl port-forward`.
+  does. Keep it on a trusted network. An OBI that `install_obi` creates only listens
+  inside its own pod, so access follows the cluster's `pods/portforward` permission.
+- `install_obi` and `uninstall_obi` refuse a namespace or cluster role that this server
+  did not create.

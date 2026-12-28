@@ -95,7 +95,8 @@ curl --get http://127.0.0.1:8089/v1/dynamic-instrumentation/probes \
 
 List the discovered processes without reading their symbols, optionally with the
 same filter. `ready` is false while OBI has not attached to the process, during
-which its probes stay pending:
+which its probes stay pending. `metadata` holds the process's values for the
+`service` fields of the same name, such as `k8s_deployment_name`:
 
 ```sh
 curl http://127.0.0.1:8089/v1/dynamic-instrumentation/processes

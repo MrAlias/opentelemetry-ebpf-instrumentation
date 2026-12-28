@@ -116,6 +116,27 @@ func (m *Manager) ObserveProcess(pid int, match ProcessMatcher) {
 	m.matches[pid] = match
 }
 
+// SetProcessMetadata retains the discovery metadata, keyed by the service selector fields it matches.
+func (m *Manager) SetProcessMetadata(pid int, metadata map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	m.metadata[pid] = metadata
+}
+
+// serviceLocked prefers the target's live attributes, because Kubernetes metadata
+// can rename a service after its target is registered.
+func (m *Manager) serviceLocked(pid int) dynamicService {
+	current := m.targets[pid].service
+	if current == nil {
+		return m.services[pid]
+	}
+	service := current()
+	return dynamicService{uid: service.UID, language: service.SDKLanguage.String()}
+}
+
 func (m *Manager) Selection(pid int) services.GlobDefinitionCriteria {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -495,7 +516,7 @@ func (m *Manager) reconcileLocked() error {
 }
 
 func (m *Manager) resultLocked(pid int, function, name string) ProbeResult {
-	service := m.services[pid]
+	service := m.serviceLocked(pid)
 	return ProbeResult{
 		PID: pid, Function: function, SpanName: name,
 		ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace, Language: service.language,

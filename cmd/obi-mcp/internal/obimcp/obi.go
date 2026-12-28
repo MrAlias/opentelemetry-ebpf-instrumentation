@@ -5,6 +5,7 @@ package obimcp // import "go.opentelemetry.io/obi/cmd/obi-mcp/internal/obimcp"
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,11 +33,19 @@ type Selector struct {
 	K8sPodName     string `json:"k8s_pod_name,omitempty" jsonschema:"glob for the pod name"`
 	K8sServiceName string `json:"k8s_service_name,omitempty" jsonschema:"glob for the Kubernetes Service name"`
 	K8sDeployment  string `json:"k8s_deployment_name,omitempty" jsonschema:"glob for the Deployment name"`
+	K8sStatefulSet string `json:"k8s_statefulset_name,omitempty" jsonschema:"glob for the StatefulSet name"`
+	K8sDaemonSet   string `json:"k8s_daemonset_name,omitempty" jsonschema:"glob for the DaemonSet name"`
+	K8sReplicaSet  string `json:"k8s_replicaset_name,omitempty" jsonschema:"glob for the ReplicaSet name"`
+	K8sJob         string `json:"k8s_job_name,omitempty" jsonschema:"glob for the Job name"`
+	K8sCronJob     string `json:"k8s_cronjob_name,omitempty" jsonschema:"glob for the CronJob name"`
+	K8sOwner       string `json:"k8s_owner_name,omitempty" jsonschema:"glob for the name of the workload that owns the pod"`
+	K8sContainer   string `json:"k8s_container_name,omitempty" jsonschema:"glob for the container name"`
 }
 
 func (s *Selector) empty() bool {
-	return s.OpenPorts == "" && s.ExePath == "" && s.CmdArgs == "" && len(s.TargetPIDs) == 0 &&
-		s.K8sNamespace == "" && s.K8sPodName == "" && s.K8sServiceName == "" && s.K8sDeployment == ""
+	return len(s.TargetPIDs) == 0 && cmp.Or(s.OpenPorts, s.ExePath, s.CmdArgs, s.K8sNamespace, s.K8sPodName,
+		s.K8sServiceName, s.K8sDeployment, s.K8sStatefulSet, s.K8sDaemonSet, s.K8sReplicaSet, s.K8sJob,
+		s.K8sCronJob, s.K8sOwner, s.K8sContainer) == ""
 }
 
 type processInfo struct {
@@ -46,6 +55,8 @@ type processInfo struct {
 	ServiceNamespace string `json:"service_namespace"`
 	Language         string `json:"language"`
 	Ready            bool   `json:"ready"`
+
+	Metadata map[string]string `json:"metadata"`
 }
 
 type processSymbols struct {

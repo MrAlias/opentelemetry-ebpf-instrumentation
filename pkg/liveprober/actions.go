@@ -149,7 +149,7 @@ func (m *Manager) applyActionLocked(rule string, pid int, action *config.Dynamic
 }
 
 func (m *Manager) actionResultLocked(rule string, pid int, action *config.DynamicActionSpec) ActionResult {
-	service := m.services[pid]
+	service := m.serviceLocked(pid)
 	return ActionResult{
 		PID: pid, Name: action.Name, Function: action.Function, Rule: rule, DryRun: action.DryRun,
 		ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace,

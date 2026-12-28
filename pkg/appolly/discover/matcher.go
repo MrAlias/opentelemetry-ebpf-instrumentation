@@ -205,6 +205,7 @@ func (m *Matcher) filterCreated(obj ProcessAttrs) (Event[ProcessMatch], bool) {
 
 	if m.Dynamic != nil {
 		m.candidates[obj.pid] = obj
+		m.Dynamic.SetProcessMetadata(int(obj.pid), obj.metadata)
 		m.Dynamic.ObserveProcess(int(obj.pid), func(criteria services.GlobDefinitionCriteria) bool {
 			for i := range criteria {
 				if m.matchProcess(&obj, proc, &criteria[i]) {

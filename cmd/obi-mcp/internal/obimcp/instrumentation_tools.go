@@ -24,6 +24,8 @@ import (
 const (
 	rulePrefix = "mcp-"
 
+	maxConcurrentQueries = 32
+
 	defaultFunctionLimit = 50
 	maxFunctionLimit     = 500
 	maxFunctionsPerRule  = 10
@@ -49,9 +51,12 @@ type obiResult[T any] struct {
 // queryAll asks every OBI instance, because each one only knows the processes on its own node.
 func queryAll[T any](clients []*obiClient, query func(*obiClient) (T, error)) []obiResult[T] {
 	results := make([]obiResult[T], len(clients))
+	slots := make(chan struct{}, maxConcurrentQueries)
 	var group sync.WaitGroup
 	for i, client := range clients {
 		group.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			value, err := query(client)
 			results[i] = obiResult[T]{client: client, value: value, err: err}
 		})
@@ -77,6 +82,15 @@ func splitErrors[T any](results []obiResult[T]) ([]obiResult[T], []OBIError, err
 		return nil, failed, joined
 	}
 	return succeeded, failed, nil
+}
+
+func queryOBI[T any](ctx context.Context, source obiSource, query func(*obiClient) (T, error)) ([]obiResult[T], []OBIError, error) {
+	clients, unavailable, err := source.clients(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	results, failed, err := splitErrors(queryAll(clients, query))
+	return results, slices.Concat(unavailable, failed), err
 }
 
 func (s *service) addInstrumentationTools(server *mcp.Server) {
@@ -121,6 +135,8 @@ type ServiceProcess struct {
 	Language         string `json:"language,omitempty"`
 	Executable       string `json:"executable,omitempty"`
 	Ready            bool   `json:"ready" jsonschema:"whether probes can attach now"`
+
+	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"values for the service selector fields of the same name"`
 }
 
 type listServicesOutput struct {
@@ -130,9 +146,9 @@ type listServicesOutput struct {
 }
 
 func (s *service) listServices(ctx context.Context, _ *mcp.CallToolRequest, input listServicesInput) (*mcp.CallToolResult, listServicesOutput, error) {
-	results, failed, err := splitErrors(queryAll(s.obi, func(client *obiClient) ([]processInfo, error) {
+	results, failed, err := queryOBI(ctx, s.obi, func(client *obiClient) ([]processInfo, error) {
 		return client.processes(ctx, input.Service)
-	}))
+	})
 	output := listServicesOutput{Services: []ServiceProcess{}, OBIErrors: failed}
 	if err != nil {
 		return nil, output, err
@@ -151,7 +167,7 @@ func (s *service) listServices(ctx context.Context, _ *mcp.CallToolRequest, inpu
 			output.Services = append(output.Services, ServiceProcess{
 				OBI: result.client.name, PID: process.PID, ServiceName: process.ServiceName,
 				ServiceNamespace: process.ServiceNamespace, Language: process.Language,
-				Executable: process.Executable, Ready: process.Ready,
+				Executable: process.Executable, Ready: process.Ready, Metadata: process.Metadata,
 			})
 		}
 	}
@@ -257,9 +273,9 @@ func (s *service) matchingProcesses(ctx context.Context, selector Selector) ([]o
 	if selector.empty() {
 		return nil, nil, errors.New("service needs at least one field")
 	}
-	results, failed, err := splitErrors(queryAll(s.obi, func(client *obiClient) ([]processSymbols, error) {
+	results, failed, err := queryOBI(ctx, s.obi, func(client *obiClient) ([]processSymbols, error) {
 		return client.symbols(ctx, selector)
-	}))
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -428,7 +444,7 @@ type listInstrumentationOutput struct {
 }
 
 func (s *service) listInstrumentation(ctx context.Context, _ *mcp.CallToolRequest, input listInstrumentationInput) (*mcp.CallToolResult, listInstrumentationOutput, error) {
-	results, failed, err := splitErrors(queryAll(s.obi, func(client *obiClient) ([]ruleState, error) { return client.rules(ctx) }))
+	results, failed, err := queryOBI(ctx, s.obi, func(client *obiClient) ([]ruleState, error) { return client.rules(ctx) })
 	output := listInstrumentationOutput{Rules: []RuleInstance{}, OBIErrors: failed}
 	if err != nil {
 		return nil, output, err
@@ -456,8 +472,12 @@ func (s *service) removeInstrumentation(ctx context.Context, _ *mcp.CallToolRequ
 	if !strings.HasPrefix(input.RuleID, rulePrefix) {
 		return nil, removeInstrumentationOutput{}, fmt.Errorf("only rules that instrument created, whose IDs start with %q, can be removed", rulePrefix)
 	}
+	clients, _, err := s.obi.clients(ctx)
+	if err != nil {
+		return nil, removeInstrumentationOutput{}, err
+	}
 	var joined error
-	for _, result := range queryAll(s.obi, func(client *obiClient) (struct{}, error) {
+	for _, result := range queryAll(clients, func(client *obiClient) (struct{}, error) {
 		return struct{}{}, client.deleteRule(ctx, input.RuleID)
 	}) {
 		if result.err != nil {

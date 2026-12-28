@@ -32,12 +32,17 @@ type actionProcess struct {
 
 func startActionProcess(t *testing.T) *actionProcess {
 	t.Helper()
-	require.Equal(t, 0, os.Geteuid(), "requires BPF privileges")
-	require.NoError(t, rlimit.RemoveMemlock())
 	binary := os.Getenv("OBI_ACTION_TEST_BINARY")
 	if binary == "" {
 		binary = buildActionFixture(t)
 	}
+	return startActionBinary(t, binary)
+}
+
+func startActionBinary(t *testing.T, binary string) *actionProcess {
+	t.Helper()
+	require.Equal(t, 0, os.Geteuid(), "requires BPF privileges")
+	require.NoError(t, rlimit.RemoveMemlock())
 	command := exec.CommandContext(t.Context(), binary)
 	input, err := command.StdinPipe()
 	require.NoError(t, err)

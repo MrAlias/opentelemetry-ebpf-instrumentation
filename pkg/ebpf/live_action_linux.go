@@ -8,7 +8,6 @@ package ebpf // import "go.opentelemetry.io/obi/pkg/ebpf"
 import (
 	"debug/buildinfo"
 	"debug/elf"
-	"errors"
 	"fmt"
 	goversion "go/version"
 	"io"
@@ -42,26 +41,19 @@ func (pt *ProcessTracer) AttachLiveAction(pid app.PID, action *config.DynamicAct
 		return nil, fmt.Errorf("open target ELF: %w", err)
 	}
 	defer elfFile.Close()
-	if err := requireRegisterABI(exePath, elfFile); err != nil {
-		return nil, err
-	}
-
 	target, err := pt.resolveActionTarget(pid, exePath, exeIno, elfFile, action.Function)
 	if err != nil {
 		return nil, err
 	}
-	signature, err := resolveActionSignature(elfFile, action.Function)
-	if err != nil {
-		return nil, fmt.Errorf("function %q: %w", action.Function, err)
+	compile := compileGoAction
+	if DetectFunctionLang(elfFile) != FunctionLangGo {
+		compile = compileNativeAction
 	}
-	definition, err := signature.compile(action)
+	definition, err := compile(exePath, elfFile, target, action)
 	if err != nil {
 		return nil, fmt.Errorf("function %q: %w", action.Function, err)
 	}
 	definition.EntryIp = target.AbsIP
-	if action.Skip != nil {
-		definition.ReturnIp = target.ReturnRelIPs[0] + target.AbsIP - target.RelIP
-	}
 	definition.ExpiresNs, err = monotonicNanoseconds(expires)
 	if err != nil {
 		return nil, err
@@ -76,10 +68,48 @@ func (pt *ProcessTracer) AttachLiveAction(pid app.PID, action *config.DynamicAct
 	}, definition)
 }
 
-func requireRegisterABI(path string, elfFile *elf.File) error {
-	if DetectFunctionLang(elfFile) != FunctionLangGo {
-		return errors.New("actions support Go executables only")
+type actionTarget struct {
+	usdtTarget
+	location functionLocation
+	symbols  map[string]functionLocation
+}
+
+func compileGoAction(exePath string, elfFile *elf.File, target actionTarget, action *config.DynamicActionSpec) (*dynaction.Definition, error) {
+	if err := requireRegisterABI(exePath); err != nil {
+		return nil, err
 	}
+	signature, err := resolveActionSignature(elfFile, action.Function)
+	if err != nil {
+		return nil, err
+	}
+	definition, err := signature.compile(action)
+	if err == nil && action.Skip != nil {
+		definition.ReturnIp = target.ReturnRelIPs[0] + target.AbsIP - target.RelIP
+	}
+	return definition, err
+}
+
+func compileNativeAction(_ string, elfFile *elf.File, target actionTarget, action *config.DynamicActionSpec) (*dynaction.Definition, error) {
+	function, err := resolveNativeFunction(elfFile, action.Function, target.location)
+	if err != nil {
+		return nil, err
+	}
+	if function.refusal != nil {
+		return nil, function.refusal
+	}
+	if err := function.checkReplacedArguments(elfFile, target.location, action.SetArgs); err != nil {
+		return nil, err
+	}
+	definition, err := function.compile(action)
+	if err != nil || action.Skip == nil {
+		return definition, err
+	}
+	address, err := returnInstruction(elfFile, target.location, target.symbols)
+	definition.ReturnIp = address - target.location.address + target.AbsIP
+	return definition, err
+}
+
+func requireRegisterABI(path string) error {
 	info, err := buildinfo.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("reading Go version: %w", err)
@@ -90,24 +120,25 @@ func requireRegisterABI(path string, elfFile *elf.File) error {
 	return nil
 }
 
-func (pt *ProcessTracer) resolveActionTarget(pid app.PID, exePath string, exeIno uint64, elfFile *elf.File, function string) (usdtTarget, error) {
+func (pt *ProcessTracer) resolveActionTarget(pid app.PID, exePath string, exeIno uint64, elfFile *elf.File, function string) (actionTarget, error) {
 	symbols, err := pt.symbols.symbols(exePath, elfFile)
 	if err != nil {
-		return usdtTarget{}, err
+		return actionTarget{}, err
 	}
 	location, ok := symbols[function]
 	if !ok {
-		return usdtTarget{}, fmt.Errorf("function %q not found", function)
+		return actionTarget{}, fmt.Errorf("function %q not found", function)
 	}
 	maps, err := processMaps(pid)
 	if err != nil {
-		return usdtTarget{}, fmt.Errorf("read target mappings: %w", err)
+		return actionTarget{}, fmt.Errorf("read target mappings: %w", err)
 	}
 	mappedPath := exeMappedPath(maps, exePath, exeIno)
 	if mappedPath == "" {
-		return usdtTarget{}, fmt.Errorf("target PID %d has no executable mapping", pid)
+		return actionTarget{}, fmt.Errorf("target PID %d has no executable mapping", pid)
 	}
-	return functionTargetAt(elfFile, pid, maps, mappedPath, function, obiUSDTSpec{}, location.address, location.size)
+	target, err := functionTargetAt(elfFile, pid, maps, mappedPath, function, obiUSDTSpec{}, location.address, location.size)
+	return actionTarget{usdtTarget: target, location: location, symbols: symbols}, err
 }
 
 // monotonicNanoseconds converts to the clock that BPF programs read.

@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/obi/pkg/internal/ebpf/uprobe"
 )
 
-//go:generate $BPF2GO -cc $BPF_CLANG -cflags $BPF_CFLAGS -target amd64,arm64 -type action_operator -type action_counter Bpf ../../../../bpf/dynaction/dynaction.c -- -I../../../../bpf
+//go:generate $BPF2GO -cc $BPF_CLANG -cflags $BPF_CFLAGS -target amd64,arm64 -type action_operator -type action_counter -type action_string_encoding Bpf ../../../../bpf/dynaction/dynaction.c -- -I../../../../bpf
 
 // ErrRegisterWritesUnsupported means that the kernel verifier refused a uprobe
 // program that writes registers.
@@ -26,6 +26,8 @@ var ErrRegisterWritesUnsupported = errors.New("this kernel does not let uprobes 
 type (
 	Definition = BpfDynamicAction
 	Operator   = BpfActionOperator
+
+	StringEncoding = BpfActionStringEncoding
 )
 
 type Target struct {

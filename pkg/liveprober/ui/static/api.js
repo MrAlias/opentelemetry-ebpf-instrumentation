@@ -19,6 +19,7 @@ async function send(path, options) {
 function url(instance, path, query = {}) {
   const parameters = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
+    if (value === undefined) continue;
     parameters.set(name, typeof value === "string" ? value : JSON.stringify(value));
   }
   const base = instance.base ? `${instance.base}/` : "";

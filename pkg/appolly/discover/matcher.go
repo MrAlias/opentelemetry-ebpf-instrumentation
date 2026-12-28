@@ -102,6 +102,9 @@ type ProcessMatch struct {
 	// on direct matches and inherited unchanged by child processes matched via PPid. CriteriaMatcher
 	// leaves it zero so static discovery continues to use ProcPID downstream.
 	DynamicSelectorPID app.PID
+	// ruleOwner is the process that only dynamic instrumentation rules selected, which is
+	// the process itself or an ancestor. It is zero when the configuration selected it.
+	ruleOwner app.PID
 }
 
 func (pm ProcessMatch) LogEnricherEnabled() bool {
@@ -117,6 +120,7 @@ func (m *Matcher) Run(ctx context.Context) {
 	}
 	for {
 		var events []Event[ProcessAttrs]
+		rulesChanged := false
 		select {
 		case <-ctx.Done():
 			return
@@ -126,6 +130,7 @@ func (m *Matcher) Run(ctx context.Context) {
 			}
 			events = batch
 		case <-changed:
+			rulesChanged = true
 			for _, candidate := range m.candidates {
 				events = append(events, Event[ProcessAttrs]{Type: EventCreated, Obj: candidate})
 			}
@@ -133,7 +138,34 @@ func (m *Matcher) Run(ctx context.Context) {
 		if matches := m.filter(events); len(matches) > 0 {
 			m.Output.SendCtx(ctx, matches)
 		}
+		if !rulesChanged {
+			continue
+		}
+		if released := m.releaseUnselected(); len(released) > 0 {
+			m.Output.SendCtx(ctx, released)
+		}
 	}
+}
+
+// releaseUnselected stops instrumenting the processes whose last rule is gone.
+func (m *Matcher) releaseUnselected() []Event[ProcessMatch] {
+	var released []Event[ProcessMatch]
+	for pid, match := range m.ProcessHistory {
+		if match.ruleOwner == 0 {
+			continue
+		}
+		// A child outlives the parent that a rule selected.
+		if _, running := m.candidates[match.ruleOwner]; !running {
+			continue
+		}
+		if len(m.Dynamic.Selection(int(match.ruleOwner))) > 0 {
+			continue
+		}
+		delete(m.ProcessHistory, pid)
+		m.Log.Debug("no rule selects the process, uninstrumenting", "pid", pid, "comm", match.Process.ExePath)
+		released = append(released, Event[ProcessMatch]{Type: EventDeleted, Obj: match})
+	}
+	return released
 }
 
 func (m *Matcher) filter(events []Event[ProcessAttrs]) []Event[ProcessMatch] {
@@ -172,15 +204,19 @@ func (m *Matcher) matchCriteria(obj ProcessAttrs, proc *services.ProcessInfo) *P
 		}
 	}
 
+	var ruleOwner app.PID
 	if m.Dynamic != nil && !m.isExcluded(&obj, proc) {
 		dynamic := m.Dynamic.Selection(int(proc.Pid))
+		if len(criteria) == 0 {
+			ruleOwner = proc.Pid
+		}
 		criteria = append(criteria, NormalizeGlobCriteria(dynamic)...)
 	}
 	if len(criteria) > 0 {
 		m.Log.Debug("found process", "pid", proc.Pid, "comm", proc.ExePath, "metadata",
 			obj.metadata, "podLabels", obj.podLabels, "criteria", criteria, "logEnricherCriteria", logEnricherCriteria)
 
-		return &ProcessMatch{Criteria: criteria, LogEnricherCriteria: logEnricherCriteria, Process: proc}
+		return &ProcessMatch{Criteria: criteria, LogEnricherCriteria: logEnricherCriteria, Process: proc, ruleOwner: ruleOwner}
 	}
 
 	if len(logEnricherCriteria) > 0 {
@@ -223,6 +259,7 @@ func (m *Matcher) filterCreated(obj ProcessAttrs) (Event[ProcessMatch], bool) {
 	if m.Dynamic != nil {
 		m.candidates[obj.pid] = obj
 		m.Dynamic.SetProcessMetadata(int(obj.pid), dynamicSelectorValues(&obj, proc))
+		m.Dynamic.SetProcessExcluded(int(obj.pid), m.isExcluded(&obj, proc))
 		m.Dynamic.ObserveProcess(int(obj.pid), func(criteria services.GlobDefinitionCriteria) bool {
 			for i := range criteria {
 				if m.matchProcess(&obj, proc, &criteria[i]) {

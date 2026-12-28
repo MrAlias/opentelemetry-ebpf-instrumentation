@@ -47,7 +47,9 @@ type ruleSnapshot struct {
 	Definition config.DynamicInstrumentationRule
 	Results    []ProbeResult
 	Actions    []ActionResult
-	ExpiresAt  time.Time
+	// PIDs are the processes that the rule selects.
+	PIDs      []int
+	ExpiresAt time.Time
 }
 
 type dynamicKey struct {
@@ -114,6 +116,20 @@ func (m *Manager) ObserveProcess(pid int, match ProcessMatcher) {
 		return
 	}
 	m.matches[pid] = match
+}
+
+// SetProcessExcluded records that the configuration keeps OBI from instrumenting the process.
+func (m *Manager) SetProcessExcluded(pid int, excluded bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	if excluded {
+		m.excluded[pid] = true
+	} else {
+		delete(m.excluded, pid)
+	}
 }
 
 // SetProcessMetadata retains the discovery metadata, keyed by the service selector fields it matches.
@@ -322,6 +338,7 @@ func (m *Manager) listRules() []ruleSnapshot {
 			Definition: state.definition,
 			Results:    slices.Clone(state.results),
 			Actions:    m.actionResultsLocked(state.actions),
+			PIDs:       slices.Clone(state.matched),
 		}
 		if state.lease != nil {
 			snapshot.ExpiresAt = state.lease.expiresAt

@@ -20,7 +20,9 @@ const state = {
   processes: [],
   rules: [],
   service: "",
-  showOthers: false,
+  serviceReady: false,
+  adding: false,
+  processQuery: "",
   /** Functions of the selected service: { symbol, group, name, own }. */
   functions: null,
   functionsError: "",
@@ -37,12 +39,12 @@ const state = {
   confirming: "",
 };
 
-const services = () => model.groupServices(state.processes);
+const services = () => model.groupServices(state.processes.filter((process) => process.ready || isStarted(process)));
 const selectedService = () => services().find((service) => service.key === state.service);
 const running = () => model.activities(state.rules);
 const instancesOf = (service) => state.instances.filter((instance) => service.processes.some((process) => process.instance === instance));
 const processesOn = (service, instance) => service.processes.filter((process) => process.instance === instance);
-const plural = (count, noun) => `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
+const plural = (count, noun) => `${count.toLocaleString()} ${noun}${count === 1 ? "" : /(s|ch)$/.test(noun) ? "es" : "s"}`;
 
 function runsIn(item, service) {
   if (item.services.length) return item.services.includes(service.key);
@@ -120,7 +122,7 @@ async function fetchSignature(service, symbol) {
 
 /** Changes started elsewhere name their arguments only by position until this loads. */
 async function loadRunningSignatures() {
-  const missing = running().filter((item) => item.kind !== "watch")
+  const missing = running().filter((item) => item.action)
     .map((item) => ({ service: services().find((service) => runsIn(item, service)), symbol: item.function }))
     .filter(({ service, symbol }) => service && !state.signatures.has(signatureKey(service, symbol)));
   await Promise.all(missing.map(({ service, symbol }) => fetchSignature(service, symbol)));
@@ -170,9 +172,14 @@ async function loadCalls() {
 
 // ---- Changing what runs
 
+/** Whether a rule makes OBI observe the process, which takes a while to attach. */
+const isStarted = (process) => state.rules.some((rule) => (
+  rule.selected.some((selected) => selected.pid === process.pid && selected.instance === process.instance)
+));
+
 const watchOf = (service, symbol) => running().find((item) => item.kind === "watch" && runsIn(item, service)
   && (item.function === symbol || item.results.some((result) => result.function === symbol)));
-const actionOf = (service, symbol) => running().find((item) => item.kind !== "watch" && item.function === symbol && runsIn(item, service));
+const actionOf = (service, symbol) => running().find((item) => item.action && item.function === symbol && runsIn(item, service));
 
 function toast(message, isError = false) {
   const node = byId("toast");
@@ -215,6 +222,13 @@ async function applyRule(service, id, body, ttl, selector = model.durableSelecto
 const startWatching = (service, symbol) => applyRule(service, model.ruleID("watch", service, symbol), {
   spans: [{ name: model.splitSymbol(symbol, service.language).name, on: { function_span: symbol } }],
 }, watchTTL);
+
+function startObserving(candidate) {
+  const service = { name: candidate.name, key: candidate.key, processes: candidate.processes };
+  const selector = candidate.durable ? model.durableSelector(candidate.processes) : null;
+  return change(`start ${candidate.key}`, () => applyRule(service, model.ruleID("start", service, ""), { instrument: true }, undefined, selector),
+    `OBI is attaching to ${candidate.name}. It appears under Services.`);
+}
 
 function watch(service, symbol) {
   return change(`watch ${symbol}`, async () => {
@@ -282,6 +296,7 @@ const remaining = (item) => (item.expiresAt ? `${model.formatRemaining(Date.pars
 
 function readLocation() {
   const parameters = new URLSearchParams(location.hash.slice(1));
+  state.adding = parameters.has("add");
   select(parameters.get("service") || "", parameters.get("function") || "");
 }
 
@@ -296,7 +311,7 @@ function select(service, symbol) {
   const serviceChanged = service !== state.service;
   const symbolChanged = serviceChanged || symbol !== state.symbol;
   if (serviceChanged) {
-    Object.assign(state, { service, functions: null, functionsError: "", query: "" });
+    Object.assign(state, { service, serviceReady: false, functions: null, functionsError: "", query: "" });
     byId("search").value = "";
   }
   if (symbolChanged) {
@@ -312,7 +327,14 @@ function select(service, symbol) {
 
 /** Loads what the selection needs, once the service is known. */
 async function loadSelection() {
-  if (!selectedService()) return;
+  const service = selectedService();
+  if (!service) return;
+  // A runtime such as Node.js lists its functions only after OBI attached to it.
+  if (service.ready && !state.serviceReady) {
+    state.pendingFunctions = true;
+    state.pendingSignature = Boolean(state.symbol);
+  }
+  state.serviceReady = service.ready;
   const work = [];
   if (state.pendingFunctions) {
     state.pendingFunctions = false;
@@ -356,13 +378,11 @@ function drawLive() {
 }
 
 function drawServices() {
-  const all = services();
-  const observed = all.filter((service) => service.ready);
-  const others = all.filter((service) => !service.ready);
+  const observed = services();
   const items = running();
   const row = (service) => {
     const kinds = new Set(items.filter((item) => runsIn(item, service)).map((item) => item.kind));
-    const note = kinds.has("live") ? "changed" : kinds.has("preview") ? "preview" : kinds.has("watch") ? "watching" : "";
+    const note = kinds.has("live") ? "changed" : kinds.has("preview") ? "preview" : kinds.has("watch") ? "watching" : service.ready ? "" : "starting";
     return el("button", {
       type: "button", "data-focus": service.key, "aria-current": service.key === state.service && "true",
       onclick: () => navigate(service.key),
@@ -374,11 +394,35 @@ function drawServices() {
     el("h2", {}, "Services"),
     observed.map(row),
     !observed.length && el("p", { class: "muted" }, state.instances.length ? "OBI is not observing any service yet." : "Waiting for OBI…"),
-    others.length && el("button", {
-      type: "button", class: "link", "data-focus": "others", "aria-expanded": String(state.showOthers),
-      onclick: () => { state.showOthers = !state.showOthers; draw(); },
-    }, state.showOthers ? "Hide other processes" : `Show ${others.length} other processes`),
-    state.showOthers && others.map(row));
+    el("button", {
+      type: "button", class: "link", "data-focus": "add",
+      onclick: () => { location.hash = "add"; },
+    }, "Add a service"));
+}
+
+function drawAdd() {
+  byId("add").hidden = !state.adding;
+  if (!state.adding) return;
+  const candidates = model.candidateProcesses(state.processes, isStarted);
+  const found = model.searchCandidates(candidates, state.processQuery);
+  const shown = found.slice(0, maxListed);
+  byId("process-count").textContent = state.processQuery
+    ? `${plural(found.length, "match")}${found.length > shown.length ? `, showing the first ${shown.length}` : ""}`
+    : `${found.length} of ${plural(candidates.length, "process")} listen on a port or belong to a workload. Search to find the others.`;
+  const several = state.instances.length > 1;
+  render(byId("process-list"), shown.length > 0 && el("table", {},
+    el("thead", {}, el("tr", {}, ["Process", "Port", "Process ID", several && "Node", ""].filter((name) => name !== false).map((name) => el("th", {}, name)))),
+    el("tbody", {}, shown.map((candidate) => {
+      const key = `start ${candidate.key}`;
+      return el("tr", {},
+        el("td", {}, el("strong", {}, candidate.workload || candidate.name),
+          el("div", { class: "muted" }, [candidate.namespace, candidate.executable].filter(Boolean).join(" · "))),
+        el("td", {}, candidate.ports.join(", ")),
+        el("td", { class: "count" }, candidate.processes.length > 3 ? plural(candidate.processes.length, "process") : candidate.processes.map((process) => process.pid).join(", ")),
+        several && el("td", {}, [...new Set(candidate.processes.map((process) => process.instance.name))].join(", ")),
+        el("td", {}, el("button", { type: "button", "data-focus": key, disabled: state.busy.has(key), onclick: () => startObserving(candidate) },
+          state.busy.has(key) ? "Starting…" : "Start")));
+    }))));
 }
 
 function drawFunctions() {
@@ -424,9 +468,11 @@ function drawFunctions() {
 
 const markName = (kind) => ({ live: "changed", preview: "preview", watch: "watching" })[kind];
 
+const serviceName = (item) => services().find((service) => runsIn(item, service))?.name || item.rule.id;
+
 function drawOverview() {
-  byId("overview").hidden = Boolean(state.symbol);
-  if (state.symbol) return;
+  byId("overview").hidden = Boolean(state.symbol) || state.adding;
+  if (byId("overview").hidden) return;
   const items = running();
   if (!items.length) {
     render(byId("overview"),
@@ -443,6 +489,7 @@ function drawOverview() {
   const confirming = state.confirming === "all";
   const status = (item) => {
     if (item.error) return el("span", { class: "error" }, item.error);
+    if (item.kind === "service") return item.results.length ? "Observed" : "No matching process";
     if (item.status !== "attached") return item.status;
     return item.kind === "watch" ? "Watching" : `${item.matched.toLocaleString()} of ${plural(item.calls, "call")} ${item.kind === "live" ? "changed" : "would change"}`;
   };
@@ -459,11 +506,11 @@ function drawOverview() {
         },
       }, confirming ? `Stop all ${editable}, including those of others?` : "Stop everything")),
     el("div", { class: "table" }, el("table", {},
-      el("thead", {}, el("tr", {}, ["Function", "What it does", "Status", "Started by", "Time", ""].map((name) => el("th", {}, name)))),
+      el("thead", {}, el("tr", {}, ["Function or service", "What it does", "Status", "Started by", "Time", ""].map((name) => el("th", {}, name)))),
       el("tbody", {}, items.map((item) => el("tr", { class: item.kind },
-        el("td", {}, el("button", { type: "button", class: "link", "data-focus": `open ${item.rule.key} ${item.function}`, onclick: () => openItem(item) }, el("code", {}, item.function)),
+        el("td", {}, el("button", { type: "button", class: "link", "data-focus": `open ${item.rule.key} ${item.function}`, onclick: () => openItem(item) }, item.kind === "service" ? serviceName(item) : el("code", {}, item.function)),
           el("div", { class: "muted" }, item.services.map((key) => key.replace(/^\//, "")).join(", "))),
-        el("td", {}, item.kind === "watch" ? "Records calls as spans" : `${item.kind === "live" ? "" : "Preview. "}${describe(item)}`),
+        el("td", {}, item.kind === "service" ? "OBI observes this service" : item.kind === "watch" ? "Records calls as spans" : `${item.kind === "live" ? "" : "Preview. "}${describe(item)}`),
         el("td", {}, status(item)),
         el("td", {}, model.ruleOwner(item.rule)),
         el("td", { class: "count" }, remaining(item)),
@@ -571,6 +618,7 @@ function draw() {
   drawServices();
   drawFunctions();
   drawOverview();
+  drawAdd();
   byId("function").hidden = !state.symbol;
   if (!state.symbol) return;
   drawTitle();
@@ -611,6 +659,7 @@ byId("home").addEventListener("click", () => navigate(""));
 byId("back").addEventListener("click", () => navigate(""));
 byId("back-to-functions").addEventListener("click", () => navigate(state.service));
 byId("search").addEventListener("input", (event) => { state.query = event.target.value; drawFunctions(); });
+byId("process-search").addEventListener("input", (event) => { state.processQuery = event.target.value; drawAdd(); });
 byId("libraries").addEventListener("change", (event) => { state.libraries = event.target.checked; drawFunctions(); });
 window.addEventListener("hashchange", readLocation);
 setInterval(() => { drawLive(); drawOverview(); }, 1000);

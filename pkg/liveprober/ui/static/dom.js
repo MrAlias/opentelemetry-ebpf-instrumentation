@@ -36,6 +36,8 @@ export function render(container, ...children) {
   if (container.dataset.rendered === next.innerHTML) return;
   const focused = container.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
   container.dataset.rendered = next.innerHTML;
+  const scrolled = container.scrollTop;
   container.replaceChildren(...next.childNodes);
-  if (focused) container.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
+  if (focused) container.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  container.scrollTop = scrolled;
 }

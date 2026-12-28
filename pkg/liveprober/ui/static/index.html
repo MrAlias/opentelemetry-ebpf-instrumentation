@@ -32,6 +32,14 @@
     </section>
     <article id="detail">
       <div id="overview"></div>
+      <section id="add" aria-label="Add a service" hidden>
+        <h1>Add a service</h1>
+        <p>OBI does not observe these processes. Start one to see its functions and to record its requests. The process is not restarted.</p>
+        <label for="process-search">Find a process</label>
+        <input id="process-search" type="search" placeholder="Name, port or process ID" autocomplete="off" spellcheck="false">
+        <p id="process-count" class="muted" role="status"></p>
+        <div id="process-list" class="table"></div>
+      </section>
       <div id="function" hidden>
         <button id="back-to-functions" type="button">Functions</button>
         <div id="title"></div>

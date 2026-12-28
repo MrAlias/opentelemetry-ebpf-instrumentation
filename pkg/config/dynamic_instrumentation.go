@@ -31,8 +31,10 @@ type DynamicInstrumentationConfig struct {
 
 type DynamicInstrumentationRule struct {
 	Service services.GlobDefinitionCriteria `yaml:"service"`
-	Spans   []CustomSpanSpec                `yaml:"spans"`
-	Actions []DynamicActionSpec             `yaml:"actions,omitempty"`
+	// Instrument makes OBI instrument the processes even without spans or actions.
+	Instrument bool                `yaml:"instrument,omitempty"`
+	Spans      []CustomSpanSpec    `yaml:"spans"`
+	Actions    []DynamicActionSpec `yaml:"actions,omitempty"`
 }
 
 func (c *DynamicInstrumentationConfig) IsEnabled() bool {
@@ -73,8 +75,8 @@ func (r *DynamicInstrumentationRule) Validate() error {
 	if err := r.Service.Validate(); err != nil {
 		return err
 	}
-	if len(r.Spans) == 0 && len(r.Actions) == 0 {
-		return errors.New("spans and actions must not both be empty")
+	if len(r.Spans) == 0 && len(r.Actions) == 0 && !r.Instrument {
+		return errors.New("a rule needs spans, actions or instrument: true")
 	}
 	for i := range r.Actions {
 		if err := r.Actions[i].Validate(); err != nil {

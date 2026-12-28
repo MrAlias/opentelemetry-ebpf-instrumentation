@@ -1137,3 +1137,42 @@ func TestDynamicRuleSelectsAlreadyObservedProcess(t *testing.T) {
 	_, matched = matcher.filterCreated(process)
 	require.False(t, matched, "reevaluation must not duplicate the resident tracer")
 }
+
+func TestDynamicRuleReleasesOnlyWhatItSelected(t *testing.T) {
+	original := processInfo
+	t.Cleanup(func() { processInfo = original })
+	processInfo = func(attrs ProcessAttrs) (*services.ProcessInfo, error) {
+		proc := map[app.PID]services.ProcessInfo{
+			1: {ExePath: "/bin/configured"},
+			2: {ExePath: "/bin/worker"},
+			3: {ExePath: "/bin/child", PPid: 2},
+		}[attrs.pid]
+		proc.Pid = attrs.pid
+		return &proc, nil
+	}
+	manager := liveprober.New()
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	matcher := &Matcher{
+		Log: slog.Default(), Dynamic: manager, HasHostPidAccess: true,
+		Criteria:   []services.Selector{&services.GlobAttributes{PIDs: []uint32{1}}},
+		candidates: map[app.PID]ProcessAttrs{}, ProcessHistory: map[app.PID]ProcessMatch{},
+	}
+	processes := []Event[ProcessAttrs]{{Obj: ProcessAttrs{pid: 1}}, {Obj: ProcessAttrs{pid: 2}}, {Obj: ProcessAttrs{pid: 3}}}
+	require.Len(t, matcher.filter(processes), 1)
+
+	rule, err := liveprober.RuleJSON([]byte(`{"service":[{"target_pids":[1,2]}],"instrument":true}`))
+	require.NoError(t, err)
+	_, err = manager.ApplyRule("start", rule)
+	require.NoError(t, err)
+	require.Len(t, matcher.filter(processes), 2, "the selected process and its child")
+	require.Empty(t, matcher.releaseUnselected())
+
+	require.NoError(t, manager.DeleteRule("start"))
+	var released []app.PID
+	for _, event := range matcher.releaseUnselected() {
+		require.Equal(t, EventDeleted, event.Type)
+		released = append(released, event.Obj.Process.Pid)
+	}
+	require.ElementsMatch(t, []app.PID{2, 3}, released)
+	require.Contains(t, matcher.ProcessHistory, app.PID(1))
+}

@@ -36,6 +36,8 @@ type ProcessInfo struct {
 	Metadata map[string]string `json:"metadata,omitempty"`
 	// Ready reports whether probes can attach now instead of staying pending.
 	Ready bool `json:"ready"`
+	// Excluded reports that the configuration keeps OBI from instrumenting the process.
+	Excluded bool `json:"excluded,omitempty"`
 }
 
 type moduleResolver interface {
@@ -149,7 +151,7 @@ func (m *Manager) processSnapshot(criteria services.GlobDefinitionCriteria) []Pr
 		_, ready := m.targets[pid]
 		processes = append(processes, ProcessInfo{
 			PID: pid, ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace,
-			Language: service.language, Metadata: maps.Clone(m.metadata[pid]), Ready: ready,
+			Language: service.language, Metadata: maps.Clone(m.metadata[pid]), Ready: ready, Excluded: m.excluded[pid],
 		})
 	}
 	slices.SortFunc(processes, func(a, b ProcessInfo) int { return a.PID - b.PID })

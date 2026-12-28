@@ -34,6 +34,36 @@ export function groupServices(processes) {
   return [...services.values()].sort((a, b) => b.ready - a.ready || a.key.localeCompare(b.key));
 }
 
+const servicePorts = ({ metadata = {} }) => (metadata.open_ports || "").split(",").filter((port) => port && Number(port) < firstEphemeralPort);
+
+/** The processes that OBI could start to observe. Those that listen on a port are most likely services, so they come first. */
+export function candidateProcesses(processes, observed) {
+  const candidates = new Map();
+  for (const process of processes) {
+    const name = executableName(process.executable);
+    if (!name || process.ready || process.excluded || observed(process)) continue;
+    const ports = servicePorts(process);
+    const workload = workloadFields.map((field) => process.metadata?.[field]).find(Boolean) || "";
+    // Without a port or a workload, only its ID tells one process of an executable from the others.
+    const durable = ports.length > 0 || workload;
+    const key = durable ? JSON.stringify(processSelector(process)) : `${process.instance?.base}|${process.pid}`;
+    if (!candidates.has(key)) {
+      candidates.set(key, { key, name, namespace: process.metadata?.k8s_namespace || "", workload, ports, executable: process.executable, durable: Boolean(durable), processes: [] });
+    }
+    candidates.get(key).processes.push(process);
+  }
+  return [...candidates.values()].sort((a, b) => b.durable - a.durable || a.name.localeCompare(b.name) || a.processes[0].pid - b.processes[0].pid);
+}
+
+export function searchCandidates(candidates, query) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return candidates.filter((candidate) => candidate.durable);
+  return candidates.filter((candidate) => {
+    const text = [candidate.executable, candidate.workload, candidate.namespace, ...candidate.ports, ...candidate.processes.map((process) => process.pid)].join(" ").toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
 /** Builds selectors that still match after a restart, or null when only the process ID identifies it. */
 export function durableSelector(processes) {
   const selectors = new Map();
@@ -53,10 +83,11 @@ function processSelector({ metadata = {}, executable = "" }) {
     return selector;
   }
   // Outgoing connections use ports from the ephemeral range, which change all the time.
-  const ports = (metadata.open_ports || "").split(",").filter((port) => port && Number(port) < firstEphemeralPort);
+  const ports = servicePorts({ metadata });
+  // An executable alone can also match unrelated processes, such as other Python programs.
+  if (!ports.length) return null;
   const path = /[*?[\]{}\\]/.test(executable) ? "" : executable;
-  if (!ports.length && !path) return null;
-  return { ...(ports.length && { open_ports: ports.join(",") }), ...(path && { exe_path: path }) };
+  return { open_ports: ports.join(","), ...(path && { exe_path: path }) };
 }
 
 export function pidSelector(processes) {
@@ -324,11 +355,12 @@ export function mergeRules(rulesByInstance) {
     for (const rule of rules) {
       // Rules from different configuration files are different even with the same position.
       const key = rule.origin === "api" ? rule.id : `${instance.base}|${rule.id}`;
-      if (!merged.has(key)) merged.set(key, { ...rule, key, instances: [], probes: [], action_results: [] });
+      if (!merged.has(key)) merged.set(key, { ...rule, key, instances: [], probes: [], action_results: [], selected: [] });
       const target = merged.get(key);
       target.instances.push(instance);
       target.probes.push(...(rule.probes || []).filter((probe) => probe.pid).map((probe) => ({ ...probe, instance })));
       target.action_results.push(...(rule.action_results || []).filter((result) => result.pid).map((result) => ({ ...result, instance })));
+      target.selected.push(...(rule.pids || []).map((pid) => ({ pid, instance, status: "attached" })));
       if (rule.expires_at && (!target.expires_at || rule.expires_at > target.expires_at)) target.expires_at = rule.expires_at;
     }
   }
@@ -359,6 +391,12 @@ export function activities(rules) {
         services: serviceKeys(results),
       });
     }
+    if (rule.instrument) {
+      items.push({
+        kind: "service", rule, function: "", results: rule.selected, status: summarizeStatus(rule.selected),
+        error: "", expiresAt: rule.expires_at, services: [],
+      });
+    }
     for (const span of rule.spans || []) {
       const target = span.on?.function_span || span.on?.function_noret || span.on?.usdt_span || span.on?.usdt_noret || "";
       const results = rule.probes.filter((probe) => probe.span_name === span.name);
@@ -369,7 +407,7 @@ export function activities(rules) {
       });
     }
   }
-  const order = { live: 0, preview: 1, watch: 2 };
+  const order = { live: 0, preview: 1, watch: 2, service: 3 };
   return items.sort((a, b) => order[a.kind] - order[b.kind] || a.function.localeCompare(b.function));
 }
 

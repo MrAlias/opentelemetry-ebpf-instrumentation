@@ -686,6 +686,7 @@ Buckets defines the histograms bucket boundaries, and allows users to redefine t
 | Field | Type | Values | Description |
 |---|---|---|---|
 | `actions` | [`DynamicActionSpec`](#dynamicactionspec)[] |  |  |
+| `instrument` | `boolean` |  | Makes OBI instrument the processes even without spans or actions. |
 | `service` | [`GlobAttributes`](#globattributes)[] |  | GlobDefinitionCriteria allows defining a group of services to be instrumented according to a set of attributes. If a given executable/service matches multiple of the attributes, the earliest defined service will take precedence. |
 | `spans` | [`CustomSpanSpec`](#customspanspec)[] |  |  |
 

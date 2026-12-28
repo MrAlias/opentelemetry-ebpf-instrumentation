@@ -67,6 +67,10 @@ func ruleResponse(rule ruleSnapshot) (map[string]any, error) {
 		response["actions"] = actions
 		response["action_results"] = rule.Actions
 	}
+	if rule.Definition.Instrument {
+		response["instrument"] = true
+		response["pids"] = nonNil(rule.PIDs)
+	}
 	addExpiry(response, rule.ExpiresAt)
 	return response, nil
 }
@@ -284,9 +288,9 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 }
 
 // nonNil encodes the absence of probes as an empty JSON array.
-func nonNil(results []ProbeResult) []ProbeResult {
+func nonNil[T any](results []T) []T {
 	if results == nil {
-		return []ProbeResult{}
+		return []T{}
 	}
 	return results
 }

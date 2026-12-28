@@ -95,3 +95,18 @@ test("the same rule on two nodes is one activity", () => {
   assert.equal(item.rule.instances.length, 2);
   assert.equal(model.ruleOwner(item.rule), "AI agent");
 });
+
+test("processes to add are the ones that OBI neither observes nor excludes", () => {
+  const instance = { base: "" };
+  const processes = [
+    { pid: 1, executable: "/bin/bash", instance }, { pid: 2, executable: "/bin/bash", instance },
+    { pid: 3, executable: "/bin/api", metadata: { open_ports: "8080,45000" }, instance },
+    { pid: 4, executable: "/bin/api", metadata: { open_ports: "8080" }, instance },
+    { pid: 5, executable: "/bin/seen", ready: true, instance }, { pid: 6, executable: "/bin/obi", excluded: true, instance },
+    { pid: 7, executable: "/bin/started", instance }, { pid: 8, instance },
+  ];
+  const candidates = model.candidateProcesses(processes, ({ pid }) => pid === 7);
+  assert.deepEqual(candidates.map((item) => item.processes.map(({ pid }) => pid)), [[3, 4], [1], [2]]);
+  assert.deepEqual(model.searchCandidates(candidates, "").map(({ name }) => name), ["api"]);
+  assert.deepEqual(model.searchCandidates(candidates, "bash 2").map(({ processes: [{ pid }] }) => pid), [2]);
+});

@@ -876,6 +876,10 @@
           },
           "type": "array"
         },
+        "instrument": {
+          "type": "boolean",
+          "description": "Makes OBI instrument the processes even without spans or actions."
+        },
         "service": {
           "$ref": "#/$defs/GlobDefinitionCriteria"
         },

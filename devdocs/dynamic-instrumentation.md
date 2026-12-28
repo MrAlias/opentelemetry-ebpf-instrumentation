@@ -66,6 +66,17 @@ curl -X PUT http://127.0.0.1:8089/v1/dynamic-instrumentation/rules/checkout \
 stable rule ID derived from it. Rules remain active for processes discovered
 later, until removed or OBI exits. API rules are held in memory.
 
+Set `"instrument": true` to have OBI instrument the selected processes even when the rule
+has no spans or actions. This starts OBI on a process that its configuration does not
+select, unless the configuration excludes it. When no rule selects such a process anymore,
+OBI stops instrumenting it:
+
+```sh
+curl -X PUT http://127.0.0.1:8089/v1/dynamic-instrumentation/rules/start-billing \
+  -H 'Content-Type: application/json' \
+  -d '{"service": [{"open_ports": "8085"}], "instrument": true}'
+```
+
 Both endpoints accept a `ttl` query parameter, such as `?ttl=15m`, that removes
 the rule and its probes after that time. The response and the rule listing then
 include `expires_at`. Applying the rule again replaces its expiry; without `ttl`
@@ -280,6 +291,10 @@ do by hand what an [agent](#ai-agents) does, or to see and undo what an agent di
 3. **Change** what it does, for Go functions. Click a value to target the calls that have
    it, then skip those calls or replace an argument. A change always starts as a preview.
    Once you make it live, it stays at the top of every page with its **Undo** button.
+
+To look at a process that OBI does not observe, click **Add a service**, find it, and click
+**Start**. OBI also records its requests from then on. To undo it, click **Stop** on the
+start page.
 
 The start page lists everything that runs, whoever started it. Rules from the configuration
 file are shown but can only be removed there.

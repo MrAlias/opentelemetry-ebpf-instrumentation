@@ -72,6 +72,15 @@ var dynamicActionProtectedPackages = []string{"runtime.", "runtime/", "internal/
 
 func IsDynamicActionArg(name string) bool { return dynamicActionArg.MatchString(name) }
 
+func CheckDynamicActionFunction(function string) error {
+	for _, prefix := range dynamicActionProtectedPackages {
+		if strings.HasPrefix(function, prefix) {
+			return fmt.Errorf("function %q belongs to a protected package", function)
+		}
+	}
+	return nil
+}
+
 func (o DynamicActionOperator) OrDefault() DynamicActionOperator {
 	if o == "" {
 		return DynamicActionEquals
@@ -93,10 +102,8 @@ func (a *DynamicActionSpec) Validate() error {
 	if a.Function == "" {
 		return errors.New("function is required")
 	}
-	for _, prefix := range dynamicActionProtectedPackages {
-		if strings.HasPrefix(a.Function, prefix) {
-			return fmt.Errorf("function %q belongs to a protected package", a.Function)
-		}
+	if err := CheckDynamicActionFunction(a.Function); err != nil {
+		return err
 	}
 	if (a.Skip == nil) == (len(a.SetArgs) == 0) {
 		return errors.New("exactly one of skip and set_args is required")
@@ -129,4 +136,38 @@ func (c *DynamicActionCondition) validate() error {
 		return nil
 	}
 	return fmt.Errorf("unknown operator %q", c.Op)
+}
+
+type DynamicValueKind string
+
+const (
+	DynamicValueBool   DynamicValueKind = "bool"
+	DynamicValueInt    DynamicValueKind = "int"
+	DynamicValueUint   DynamicValueKind = "uint"
+	DynamicValueString DynamicValueKind = "string"
+	DynamicValueFloat  DynamicValueKind = "float"
+	// DynamicValueNilable is a type that an action can only set to nil.
+	DynamicValueNilable DynamicValueKind = "nilable"
+	// DynamicValueOpaque is a type that actions neither read nor write.
+	DynamicValueOpaque DynamicValueKind = "opaque"
+)
+
+// DynamicFunctionValue is one argument or result of a function.
+type DynamicFunctionValue struct {
+	// Name is how rules and captured values refer to it, such as arg0.
+	Name string `json:"name"`
+	// Parameter is its name in the source code, when it has one.
+	Parameter string           `json:"parameter,omitempty"`
+	Type      string           `json:"type"`
+	Kind      DynamicValueKind `json:"kind"`
+	Bits      int              `json:"bits"`
+}
+
+type DynamicFunctionSignature struct {
+	// Source is the file and line of the declaration, when the executable has debug information.
+	Source  string                 `json:"source,omitempty"`
+	Args    []DynamicFunctionValue `json:"args"`
+	Results []DynamicFunctionValue `json:"results"`
+	// ActionError explains why actions cannot target the function. It is empty when they can.
+	ActionError string `json:"action_error,omitempty"`
 }

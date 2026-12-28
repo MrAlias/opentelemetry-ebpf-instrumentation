@@ -1124,6 +1124,8 @@ func TestDynamicRuleSelectsAlreadyObservedProcess(t *testing.T) {
 	process := ProcessAttrs{pid: 123, metadata: map[string]string{services.AttrNamespace: "shop", services.AttrPodName: "checkout-abc"}}
 	_, matched := matcher.filterCreated(process)
 	require.False(t, matched)
+	require.Equal(t, map[string]string{services.AttrNamespace: "shop", services.AttrPodName: "checkout-abc", "open_ports": "8080"},
+		manager.ListProcesses(nil)[0].Metadata)
 	rule, err := liveprober.RuleJSON([]byte(`{"service":[{"open_ports":"8080","k8s_namespace":"shop","k8s_pod_name":"checkout-*"}],"spans":[{"name":"order","on":{"function_span":"main.order"}}]}`))
 	require.NoError(t, err)
 	_, err = manager.ApplyRule("rule", rule)

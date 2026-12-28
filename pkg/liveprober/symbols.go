@@ -16,12 +16,14 @@ import (
 )
 
 type ProcessSymbols struct {
-	PID              int      `json:"pid"`
-	ServiceName      string   `json:"service_name"`
-	ServiceNamespace string   `json:"service_namespace"`
-	Language         string   `json:"language,omitempty"`
-	Symbols          []string `json:"symbols"`
-	Error            string   `json:"error,omitempty"`
+	PID              int    `json:"pid"`
+	ServiceName      string `json:"service_name"`
+	ServiceNamespace string `json:"service_namespace"`
+	Language         string `json:"language,omitempty"`
+	// Module is the path of a Go executable's main module, which prefixes its own packages.
+	Module  string   `json:"module,omitempty"`
+	Symbols []string `json:"symbols"`
+	Error   string   `json:"error,omitempty"`
 }
 
 type ProcessInfo struct {
@@ -34,6 +36,10 @@ type ProcessInfo struct {
 	Metadata map[string]string `json:"metadata,omitempty"`
 	// Ready reports whether probes can attach now instead of staying pending.
 	Ready bool `json:"ready"`
+}
+
+type moduleResolver interface {
+	LiveModule(app.PID) string
 }
 
 type symbolQuery struct {
@@ -77,35 +83,40 @@ func (m *Manager) resolveSymbols(ctx context.Context, query symbolQuery) Process
 	if result.Error != "" {
 		return result
 	}
-	checkIdentity := func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		identity, err := m.identity(result.PID)
-		if err != nil {
-			return err
-		}
-		if identity != query.identity {
-			return ErrTargetGone
-		}
-		return nil
-	}
-	err := checkIdentity()
+	err := m.checkIdentity(ctx, &query)
 	if err == nil {
 		if query.resolver == nil {
 			err = errors.New("target cannot resolve symbols")
 		} else {
 			result.Symbols, err = query.resolver.ResolveLiveSymbols(app.PID(result.PID), "*")
+			if resolver, ok := query.resolver.(moduleResolver); ok {
+				result.Module = resolver.LiveModule(app.PID(result.PID))
+			}
 		}
 	}
 	if err == nil {
-		err = checkIdentity()
+		err = m.checkIdentity(ctx, &query)
 	}
 	if err != nil {
 		result.Symbols = []string{}
 		result.Error = err.Error()
 	}
 	return result
+}
+
+// checkIdentity detects a process that was replaced since the query was created.
+func (m *Manager) checkIdentity(ctx context.Context, query *symbolQuery) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	identity, err := m.identity(query.result.PID)
+	if err != nil {
+		return err
+	}
+	if identity != query.identity {
+		return ErrTargetGone
+	}
+	return nil
 }
 
 func (m *Manager) ListSymbols(ctx context.Context, criteria services.GlobDefinitionCriteria) []ProcessSymbols {

@@ -34,6 +34,12 @@ func (*SymbolCache) ResolveLiveSymbols(app.PID, string) ([]string, error) {
 	return nil, errors.New("symbol resolution requires Linux")
 }
 
+func (*SymbolCache) ResolveLiveSignature(app.PID, string) (config.DynamicFunctionSignature, error) {
+	return config.DynamicFunctionSignature{}, errors.New("signature resolution requires Linux")
+}
+
+func CheckLiveActions() error { return errors.New("dynamic actions require Linux") }
+
 func (pt *ProcessTracer) ResolveLiveSymbols(_ app.PID, _ string) ([]string, error) {
 	return nil, errors.New("dynamic probes require Linux")
 }

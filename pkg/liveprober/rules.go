@@ -467,6 +467,8 @@ func (m *Manager) reconcileLocked() error {
 							}
 							if err == nil {
 								m.nextCookie++
+								cookie := m.nextCookie
+								m.calls.open(cookie, m.now())
 								var probe io.Closer
 								probe, err = bound.tracer.AttachLiveSpan(app.PID(pid), bound.ns, &concrete, m.nextCookie, id, 1)
 								if err == nil && current != nil {
@@ -474,6 +476,9 @@ func (m *Manager) reconcileLocked() error {
 									if err != nil {
 										_ = probe.Close()
 									}
+								}
+								if err != nil {
+									m.calls.close(cookie)
 								}
 								if err == nil {
 									result.Status = "attached"
@@ -529,6 +534,7 @@ func (m *Manager) removeDynamicLocked(key dynamicKey) error {
 	if err := a.link.Close(); err != nil {
 		return err
 	}
+	m.calls.close(a.cookie)
 	m.reportProbe(a.result, 0)
 	delete(m.dynamic, key)
 	return nil

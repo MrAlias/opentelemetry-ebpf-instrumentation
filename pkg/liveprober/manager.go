@@ -111,6 +111,8 @@ type Manager struct {
 	suppressed     map[dynamicKey]bool
 	actions        map[dynamicKey]*actionAttachment
 	allowActions   bool
+	liveActions    func() error
+	calls          *callLog
 	now            func() time.Time
 	changed        chan struct{}
 	updated        chan struct{}
@@ -133,7 +135,7 @@ func New() *Manager {
 		rules:   map[string]ruleState{}, matches: map[int]ProcessMatcher{}, metadata: map[int]map[string]string{},
 		services: map[int]dynamicService{},
 		dynamic:  map[dynamicKey]*dynamicAttachment{}, suppressed: map[dynamicKey]bool{},
-		actions: map[dynamicKey]*actionAttachment{}, now: time.Now,
+		actions: map[dynamicKey]*actionAttachment{}, now: time.Now, calls: newCallLog(),
 		changed: make(chan struct{}, 1), updated: make(chan struct{}), maxProbes: 1024, requestTimeout: 10 * time.Second,
 
 		targets:        make(map[int]target),

@@ -14,6 +14,7 @@ import (
 func (m *Manager) Handler() http.Handler {
 	mux := http.NewServeMux()
 	m.dynamicRoutes(mux)
+	m.inspectionRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -62,7 +63,8 @@ func (m *Manager) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	return mux
+	// The API has no authentication, so a web page that the user visits must not reach it.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

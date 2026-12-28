@@ -42,7 +42,16 @@ type Action struct {
 	link    io.Closer
 }
 
-func Attach(target Target, definition *Definition) (*Action, error) {
+// CheckRegisterWrites loads a program that writes a register, without attaching it.
+func CheckRegisterWrites() error {
+	action, err := load(&Definition{WriteCount: 1})
+	if err != nil {
+		return err
+	}
+	return action.objects.Close()
+}
+
+func load(definition *Definition) (*Action, error) {
 	spec, err := LoadBpf()
 	if err != nil {
 		return nil, err
@@ -59,6 +68,14 @@ func Attach(target Target, definition *Definition) (*Action, error) {
 			return nil, fmt.Errorf("%w: %w", ErrRegisterWritesUnsupported, err)
 		}
 		return nil, fmt.Errorf("loading action program: %w", err)
+	}
+	return action, nil
+}
+
+func Attach(target Target, definition *Definition) (*Action, error) {
+	action, err := load(definition)
+	if err != nil {
+		return nil, err
 	}
 	action.link, err = uprobe.Attach(target.Executable, target.Path, action.objects.ObiDynamicAction, uprobe.Options{
 		Addresses: []uint64{target.Offset},

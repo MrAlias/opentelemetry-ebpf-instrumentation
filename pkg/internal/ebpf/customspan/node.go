@@ -55,5 +55,6 @@ func (r *Runtime) readNodeSpan(record *ringbuf.Record) (request.Span, bool, bool
 	span.Method = def.Name
 	span.Statement = ""
 	span.CustomSpan = &request.CustomSpan{Name: def.Name, Attrs: attrs}
+	r.reportCompleted(event.Cookie, &span)
 	return span, true, true, nil
 }

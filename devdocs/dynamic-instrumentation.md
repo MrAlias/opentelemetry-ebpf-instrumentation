@@ -136,6 +136,35 @@ executable, or its symbols cannot be read, HTTP 207 retains successful results
 and includes an `error` and an empty `symbols` array for each failed process.
 Attachment success is reported separately by the probes API.
 
+Show the arguments and results of one function, for each matching process:
+
+```sh
+curl --get http://127.0.0.1:8089/v1/dynamic-instrumentation/signature \
+  --data-urlencode 'service=[{"open_ports":"18080"}]' \
+  --data-urlencode 'function=main.applyCoupon'
+```
+
+Each argument has the `name` that rules and captured values use (`arg0`), and the
+`parameter` name and `type` from the source code. `kind` tells which values an action
+accepts for it: `bool`, `int`, `uint`, `string`, `float`, `nilable` (only `zero`), or
+`opaque` (none). `action_error` explains why actions cannot target the function.
+Methods can include their receiver as `arg0`: use the names as they are returned.
+Signatures need a Go executable with debug information.
+
+List the latest calls of the functions that have spans, optionally for one `service`
+or `function`. Each entry has the 100 most recent and the 20 slowest calls since its
+probe was attached, with duration, trace ID, and captured values. OBI holds them in
+memory and drops them with the probe. Add `values=false` to leave out the captured
+values:
+
+```sh
+curl http://127.0.0.1:8089/v1/dynamic-instrumentation/calls
+```
+
+`GET /v1/dynamic-instrumentation/capabilities` reports whether actions are `allowed`
+by the configuration, and whether they can run `live` on this kernel or only as dry
+runs, with the `reason` when they cannot.
+
 Remove a specific function, or a glob of functions, from matching processes:
 
 ```sh

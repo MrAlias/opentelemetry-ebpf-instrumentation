@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -196,6 +198,21 @@ func (m *Matcher) matchCriteria(obj ProcessAttrs, proc *services.ProcessInfo) *P
 	return nil
 }
 
+// dynamicSelectorValues returns the process's values for the service selector fields of the same name.
+func dynamicSelectorValues(obj *ProcessAttrs, proc *services.ProcessInfo) map[string]string {
+	if len(proc.OpenPorts) == 0 {
+		return obj.metadata
+	}
+	ports := make([]string, 0, len(proc.OpenPorts))
+	for _, port := range slices.Compact(slices.Sorted(slices.Values(proc.OpenPorts))) {
+		ports = append(ports, strconv.FormatUint(uint64(port), 10))
+	}
+	values := make(map[string]string, len(obj.metadata)+1)
+	maps.Copy(values, obj.metadata)
+	values["open_ports"] = strings.Join(ports, ",")
+	return values
+}
+
 func (m *Matcher) filterCreated(obj ProcessAttrs) (Event[ProcessMatch], bool) {
 	proc, err := processInfo(obj)
 	if err != nil {
@@ -205,7 +222,7 @@ func (m *Matcher) filterCreated(obj ProcessAttrs) (Event[ProcessMatch], bool) {
 
 	if m.Dynamic != nil {
 		m.candidates[obj.pid] = obj
-		m.Dynamic.SetProcessMetadata(int(obj.pid), obj.metadata)
+		m.Dynamic.SetProcessMetadata(int(obj.pid), dynamicSelectorValues(&obj, proc))
 		m.Dynamic.ObserveProcess(int(obj.pid), func(criteria services.GlobDefinitionCriteria) bool {
 			for i := range criteria {
 				if m.matchProcess(&obj, proc, &criteria[i]) {

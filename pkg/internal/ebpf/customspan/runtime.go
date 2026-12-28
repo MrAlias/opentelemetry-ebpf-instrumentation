@@ -26,6 +26,7 @@ type Runtime struct {
 	specManager *ebpfcommon.USDTSpecManager
 	ttl         time.Duration
 	log         *slog.Logger
+	completed   func(cookie uint64, call *request.Span)
 }
 
 func New(ttl time.Duration, eventContext *ebpfcommon.EBPFEventContext, log *slog.Logger) *Runtime {
@@ -47,6 +48,7 @@ func New(ttl time.Duration, eventContext *ebpfcommon.EBPFEventContext, log *slog
 	runtime := eventContext.DynamicSpanState(func() any {
 		state := create().(*Runtime)
 		state.specManager = &eventContext.CustomSpanSpecMgr
+		state.completed = eventContext.DynamicCallCompleted
 		return state
 	}).(*Runtime)
 	eventContext.SetCustomSpanHandler(runtime.HandleRecord)
@@ -97,7 +99,16 @@ func (r *Runtime) HandleRecord(record *ringbuf.Record) (request.Span, bool, bool
 		r.log.Debug("custom_span: build failed", "error", err)
 		return request.Span{}, false, true, nil
 	}
+	if ready {
+		r.reportCompleted(ev.Cookie, &span)
+	}
 	return span, ready, true, nil
+}
+
+func (r *Runtime) reportCompleted(cookie uint64, call *request.Span) {
+	if r.completed != nil {
+		r.completed(cookie, call)
+	}
 }
 
 // Run expires incomplete calls and inherited goroutine context.

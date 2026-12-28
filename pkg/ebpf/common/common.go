@@ -398,14 +398,17 @@ type sharedForwarder interface {
 
 type EBPFEventContext struct {
 	ServiceMetadataUpdated func(app.PID, svc.Attrs)
-	CommonPIDsFilter       ServiceFilter
-	SharedRingBuffer       sharedForwarder
-	RuntimeMetrics         RuntimeMetricSender
-	EBPFMaps               map[string]*ebpf.Map
-	RingBufLock            sync.Mutex
-	MapsLock               sync.Mutex
-	LoadLock               sync.Mutex
-	Capabilities           TracerCapability
+	// DynamicCallCompleted receives the calls that a dynamic span probe observed, by its
+	// cookie. It must not block, because it runs on the ring buffer reader.
+	DynamicCallCompleted func(cookie uint64, call *request.Span)
+	CommonPIDsFilter     ServiceFilter
+	SharedRingBuffer     sharedForwarder
+	RuntimeMetrics       RuntimeMetricSender
+	EBPFMaps             map[string]*ebpf.Map
+	RingBufLock          sync.Mutex
+	MapsLock             sync.Mutex
+	LoadLock             sync.Mutex
+	Capabilities         TracerCapability
 
 	internalEventHandlersMu sync.RWMutex
 	internalEventHandlers   map[uint8]func(*ringbuf.Record) error

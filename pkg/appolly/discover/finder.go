@@ -106,6 +106,8 @@ func (pf *ProcessFinder) Start(ctx context.Context, opts ...ProcessFinderStartOp
 		pf.ebpfEventContext.ServiceMetadataUpdated = func(pid app.PID, service svc.Attrs) {
 			dynamic.SetService(int(pid), service)
 		}
+		pf.ebpfEventContext.DynamicCallCompleted = dynamic.ObserveCall
+		dynamic.SetLiveActionCheck(ebpf.CheckLiveActions)
 		if err := dynamic.Run(ctx, pf.cfg.DynamicInstrumentation, pf.cfg.DynamicInstrumentationConfigPath); err != nil {
 			return nil, err
 		}

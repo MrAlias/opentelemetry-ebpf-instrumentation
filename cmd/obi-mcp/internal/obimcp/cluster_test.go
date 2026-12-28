@@ -176,6 +176,21 @@ func TestInstallWithTraceEndpointSkipsTempo(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(err))
 }
 
+func TestInstallAllowsActionsOnlyWhenEnabled(t *testing.T) {
+	for _, allowed := range []bool{false, true} {
+		cluster, _ := startCluster(t, KubernetesConfig{OBIImage: testImage, AllowActions: allowed}, nil)
+		encoded, err := cluster.obiConfig([]string{"shop"})
+		require.NoError(t, err)
+		var parsed struct {
+			Dynamic struct {
+				AllowActions bool `yaml:"allow_actions"`
+			} `yaml:"dynamic_instrumentation"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(encoded), &parsed))
+		require.Equal(t, allowed, parsed.Dynamic.AllowActions)
+	}
+}
+
 func TestInstallRejectsUnsafeRequests(t *testing.T) {
 	cluster, session := startCluster(t, KubernetesConfig{OBIImage: testImage}, nil, namespace("shop"))
 	for _, namespaces := range [][]string{{}, {"*"}, {"shop", "sh?p"}, {"missing"}} {

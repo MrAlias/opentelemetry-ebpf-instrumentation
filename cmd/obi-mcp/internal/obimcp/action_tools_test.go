@@ -1,0 +1,169 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package obimcp
+
+import (
+	"errors"
+	"io"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/obi/pkg/appolly/app"
+	"go.opentelemetry.io/obi/pkg/config"
+	"go.opentelemetry.io/obi/pkg/liveprober"
+)
+
+// actionTracer records the attached action and reports the counters that a test sets.
+type actionTracer struct {
+	fakeTracer
+	attached       *config.DynamicActionSpec
+	expires        time.Time
+	calls, matched uint64
+	liveError      error
+}
+
+type actionLink struct{ tracer *actionTracer }
+
+func (l actionLink) Close() error {
+	l.tracer.attached = nil
+	return nil
+}
+
+func (l actionLink) Counts() (uint64, uint64, error) { return l.tracer.calls, l.tracer.matched, nil }
+
+func (t *actionTracer) AttachLiveAction(_ app.PID, action *config.DynamicActionSpec, expires time.Time) (io.Closer, error) {
+	if !action.DryRun && t.liveError != nil {
+		return nil, t.liveError
+	}
+	t.attached, t.expires = action, expires
+	return actionLink{t}, nil
+}
+
+func startActionOBI(t *testing.T, allowed bool) (*actionTracer, *liveprober.Manager, *httptest.Server) {
+	t.Helper()
+	manager, server := startOBI(t)
+	cfg := config.DefaultDynamicInstrumentationConfig()
+	cfg.AllowActions = allowed
+	manager.Configure(cfg, fakeTracer{}, nil)
+	tracer := &actionTracer{}
+	require.NoError(t, manager.RegisterTarget(os.Getpid(), 1, tracer, nil))
+	return tracer, manager, server
+}
+
+func bypassCoupon() map[string]any {
+	return map[string]any{
+		"service": selfSelector(), "function": "main.applyCoupon", "name": "bypass-coupon",
+		"when": []map[string]any{{"arg": "arg0", "value": "FROG20"}},
+		"skip": map[string]any{"returns": []string{"arg1"}},
+	}
+}
+
+func toolNames(t *testing.T, session *mcp.ClientSession) []string {
+	t.Helper()
+	listed, err := session.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	names := make([]string, 0, len(listed.Tools))
+	for _, tool := range listed.Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+func TestActionLifecycle(t *testing.T) {
+	tracer, _, obi := startActionOBI(t, true)
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+
+	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
+	require.True(t, tracer.attached.DryRun)
+	require.Equal(t, "attached", preview.Rules[0].ActionResults[0].Status)
+
+	apply := map[string]any{"rule_id": preview.RuleID, "ttl_minutes": 120}
+	tracer.calls = 7
+	refused := callTool(t, session, "apply_action", apply)
+	require.True(t, refused.IsError)
+	require.Contains(t, resultText(refused), "none of the 7 calls")
+	require.True(t, tracer.attached.DryRun)
+
+	tracer.matched = 3
+	listed := callToolOK[listInstrumentationOutput](t, session, "list_instrumentation", nil)
+	require.Equal(t, uint64(3), listed.Rules[0].ActionResults[0].Matched)
+
+	previewed := *tracer.attached
+	live := callToolOK[actionOutput](t, session, "apply_action", apply)
+	require.Equal(t, preview.RuleID, live.RuleID)
+	require.False(t, live.Rules[0].Actions[0].DryRun)
+	require.WithinDuration(t, time.Now().Add(2*time.Hour), tracer.expires, time.Minute)
+	previewed.DryRun, previewed.TTL = false, tracer.attached.TTL
+	require.Equal(t, previewed, *tracer.attached, "only what was previewed may go live")
+
+	tracer.matched = 0
+	callToolOK[actionOutput](t, session, "apply_action", map[string]any{"rule_id": preview.RuleID})
+	require.WithinDuration(t, time.Now().Add(defaultActionMinutes*time.Minute), tracer.expires, time.Minute)
+
+	callToolOK[removeInstrumentationOutput](t, session, "remove_instrumentation", map[string]any{"rule_id": preview.RuleID})
+	require.Nil(t, tracer.attached)
+}
+
+func TestApplyActionLeavesNothingBehindOnFailure(t *testing.T) {
+	tracer, manager, obi := startActionOBI(t, true)
+	tracer.matched, tracer.liveError = 1, errors.New("needs Linux 6.18 or newer")
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+
+	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
+	result := callTool(t, session, "apply_action", map[string]any{"rule_id": preview.RuleID})
+	require.True(t, result.IsError)
+	require.Contains(t, resultText(result), "needs Linux 6.18")
+	require.Empty(t, manager.ListActions(nil))
+	require.Empty(t, callToolOK[listInstrumentationOutput](t, session, "list_instrumentation", nil).Rules)
+}
+
+func TestActionsNeedOptIn(t *testing.T) {
+	_, _, obi := startActionOBI(t, false)
+	require.NotContains(t, toolNames(t, connect(t, Config{OBIURLs: []string{obi.URL}})), "preview_action")
+
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	require.Contains(t, toolNames(t, session), "apply_action")
+	result := callTool(t, session, "preview_action", bypassCoupon())
+	require.True(t, result.IsError)
+	require.Contains(t, resultText(result), "allow_actions")
+}
+
+func TestActionsRejectUnsafeRequests(t *testing.T) {
+	tracer, manager, obi := startActionOBI(t, true)
+	tracer.matched = 1
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	for name, overrides := range map[string]map[string]any{
+		"glob":          {"function": "main.*"},
+		"no effect":     {"skip": nil},
+		"two effects":   {"set_args": map[string]string{"arg0": "1"}},
+		"long preview":  {"ttl_minutes": maxTTLMinutes + 1},
+		"invalid name":  {"name": "Bypass coupon"},
+		"wrong process": {"service": map[string]any{"target_pids": []int{1}}},
+		"bad operator":  {"when": []map[string]any{{"arg": "arg0", "op": "like", "value": "x"}}},
+	} {
+		request := bypassCoupon()
+		for key, value := range overrides {
+			if value == nil {
+				delete(request, key)
+				continue
+			}
+			request[key] = value
+		}
+		require.True(t, callTool(t, session, "preview_action", request).IsError, name)
+	}
+	require.Empty(t, manager.ListActions(nil))
+
+	for _, request := range []map[string]any{
+		{"rule_id": "somebody-elses-rule"},
+		{"rule_id": rulePrefix + "missing"},
+		{"rule_id": rulePrefix + "missing", "ttl_minutes": maxActionMinutes + 1},
+	} {
+		require.True(t, callTool(t, session, "apply_action", request).IsError, request)
+	}
+}

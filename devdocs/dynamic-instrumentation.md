@@ -243,7 +243,8 @@ sudo go test -tags privileged_tests -run '^TestLiveAction' ./pkg/ebpf
 ## AI agents
 
 [`obi-mcp`](../cmd/obi-mcp/README.md) is an MCP server that lets an AI agent find
-functions, add expiring spans, and analyze the resulting traces through this API.
+functions, add expiring spans, and analyze the resulting traces through this API. It
+can also preview and apply actions when they are enabled.
 
 ## Reload and limits
 

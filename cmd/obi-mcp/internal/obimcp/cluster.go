@@ -41,6 +41,8 @@ type KubernetesConfig struct {
 	OTLPEndpoint string
 	// ExternalTraces reports that traces are read from Config.TempoURL.
 	ExternalTraces bool
+	// AllowActions lets an installed OBI change how functions execute.
+	AllowActions bool
 }
 
 type podDialFunc func(ctx context.Context, namespace, pod string, port int) (net.Conn, error)

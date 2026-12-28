@@ -111,12 +111,12 @@ func (s *service) addInstrumentationTools(server *mcp.Server) {
 	}, s.instrument)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_instrumentation",
-		Description: "List the dynamic instrumentation rules with the state of each probe: attached, pending or error. Includes rules that others created.",
+		Description: "List the dynamic instrumentation rules with the state of each probe and action: attached, pending or error. For actions it also counts the calls and how many matched. Includes rules that others created.",
 		Annotations: readOnly("List instrumentation"),
 	}, s.listInstrumentation)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "remove_instrumentation",
-		Description: "Remove a rule that the instrument tool created. Rules from OBI's configuration or other clients cannot be removed here.",
+		Description: "Remove the spans or the action of a rule that this server created. A changed function runs normally again from the next call. Rules from OBI's configuration or other clients cannot be removed here.",
 		Annotations: &mcp.ToolAnnotations{Title: "Remove instrumentation", DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, s.removeInstrumentation)
 }
@@ -301,6 +301,9 @@ type RuleInstance struct {
 	Removable bool    `json:"removable" jsonschema:"whether remove_instrumentation accepts this rule"`
 	ExpiresAt string  `json:"expires_at,omitempty"`
 	Probes    []Probe `json:"probes"`
+
+	Actions       []Action       `json:"actions,omitempty"`
+	ActionResults []ActionResult `json:"action_results,omitempty"`
 }
 
 type instrumentOutput struct {
@@ -348,8 +351,8 @@ func (s *service) instrument(ctx context.Context, _ *mcp.CallToolRequest, input 
 }
 
 func (i *instrumentInput) validate() error {
-	if !ruleNamePattern.MatchString(i.Name) {
-		return errors.New("name must be 1 to 40 lower case letters, digits or dashes")
+	if err := validateRule(i.Name, i.TTLMinutes); err != nil {
+		return err
 	}
 	if len(i.Functions) == 0 || len(i.Functions) > maxFunctionsPerRule {
 		return fmt.Errorf("functions must list 1 to %d names", maxFunctionsPerRule)
@@ -357,7 +360,14 @@ func (i *instrumentInput) validate() error {
 	if len(slices.Compact(slices.Sorted(slices.Values(i.Functions)))) != len(i.Functions) {
 		return errors.New("functions contains duplicates")
 	}
-	if i.TTLMinutes < 0 || i.TTLMinutes > maxTTLMinutes {
+	return nil
+}
+
+func validateRule(name string, ttlMinutes int) error {
+	if !ruleNamePattern.MatchString(name) {
+		return errors.New("name must be 1 to 40 lower case letters, digits or dashes")
+	}
+	if ttlMinutes < 0 || ttlMinutes > maxTTLMinutes {
 		return fmt.Errorf("ttl_minutes must be at most %d", maxTTLMinutes)
 	}
 	return nil
@@ -430,7 +440,7 @@ func nextStep(rules []RuleInstance) string {
 func ruleInstance(client *obiClient, rule *ruleState) RuleInstance {
 	return RuleInstance{
 		OBI: client.name, RuleID: rule.ID, Origin: rule.Origin, Removable: strings.HasPrefix(rule.ID, rulePrefix),
-		ExpiresAt: rule.ExpiresAt, Probes: rule.Probes,
+		ExpiresAt: rule.ExpiresAt, Probes: rule.Probes, Actions: rule.Actions, ActionResults: rule.ActionResults,
 	}
 }
 
@@ -461,7 +471,7 @@ func (s *service) listInstrumentation(ctx context.Context, _ *mcp.CallToolReques
 }
 
 type removeInstrumentationInput struct {
-	RuleID string `json:"rule_id" jsonschema:"ID that instrument returned"`
+	RuleID string `json:"rule_id" jsonschema:"ID that instrument or preview_action returned"`
 }
 
 type removeInstrumentationOutput struct {
@@ -470,7 +480,7 @@ type removeInstrumentationOutput struct {
 
 func (s *service) removeInstrumentation(ctx context.Context, _ *mcp.CallToolRequest, input removeInstrumentationInput) (*mcp.CallToolResult, removeInstrumentationOutput, error) {
 	if !strings.HasPrefix(input.RuleID, rulePrefix) {
-		return nil, removeInstrumentationOutput{}, fmt.Errorf("only rules that instrument created, whose IDs start with %q, can be removed", rulePrefix)
+		return nil, removeInstrumentationOutput{}, fmt.Errorf("only rules that this server created, whose IDs start with %q, can be removed", rulePrefix)
 	}
 	clients, _, err := s.obi.clients(ctx)
 	if err != nil {

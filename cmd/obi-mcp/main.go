@@ -54,6 +54,7 @@ func parseFlags(arguments []string) (obimcp.Config, error) {
 	obiURLs := flags.String("obi-url", "", "comma-separated base URLs of OBI dynamic instrumentation APIs (default "+defaultOBIURL+")")
 	flags.StringVar(&cfg.TempoURL, "tempo-url", "", "base URL of the Grafana Tempo query API; without it the trace tools need an OBI that this server installed")
 	flags.BoolVar(&cfg.IncludeValues, "include-values", false, "return captured function arguments and results, which can hold sensitive data")
+	flags.BoolVar(&cfg.AllowActions, "allow-actions", false, "let agents change how functions of a running service execute; OBI also needs dynamic_instrumentation.allow_actions")
 	useKubernetes := flags.Bool("kubernetes", false, "find OBI on every node of a Kubernetes cluster instead of using -obi-url")
 	flags.StringVar(&cluster.Context, "kube-context", "", "kubeconfig context (default the current context)")
 	flags.StringVar(&cluster.Namespace, "obi-namespace", "", "namespace of the OBI pods (default obi-mcp)")

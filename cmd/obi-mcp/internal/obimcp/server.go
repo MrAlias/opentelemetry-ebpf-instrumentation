@@ -41,6 +41,16 @@ The services run on Kubernetes, and one OBI pod per node observes the processes 
 - A rule covers the nodes that run the service when you create it. After a rollout or scale-up moves pods to other nodes, instrument again.
 - If you installed OBI only for this investigation, offer to run uninstall_obi at the end.`
 
+const actionInstructions = `
+
+You can also contain a failure while a permanent fix is on its way, by changing how a Go function runs:
+1. Find the cause with spans first, and read the function's source. Check what its callers do with the values you would return. A skipped function also skips its side effects, such as writes or releasing a lock, and can report success but never return an error.
+2. preview_action with the narrowest condition that covers the failing calls. It changes nothing.
+3. After traffic, compare matched with calls in list_instrumentation.
+4. Before apply_action, tell the user what will change, for which calls, and what is lost, such as a discount that is not applied. Wait for their approval unless they have already told you to apply mitigations on your own.
+5. Measure the result with new traces. remove_instrumentation if it does not help.
+6. Finish with the permanent fix. An action only lasts until its time limit or until OBI stops, and does not reach pods on nodes that had none when it was created.`
+
 const troubleshootPrompt = `Troubleshoot this problem in a running service with OBI dynamic instrumentation: %s
 
 Gather trace evidence before you read or change source code. Finish with the root cause, the trace IDs that show it, a proposed fix, and confirmation that your instrumentation was removed.`
@@ -51,6 +61,8 @@ type Config struct {
 	TempoURL string
 	// IncludeValues returns captured function arguments and results, which can hold sensitive data.
 	IncludeValues bool
+	// AllowActions lets agents change how functions of a running service execute.
+	AllowActions bool
 	// Kubernetes replaces OBIURLs with the OBI pods of a cluster.
 	Kubernetes *KubernetesConfig
 }
@@ -69,6 +81,8 @@ type service struct {
 	tempo *tempoClient
 	// cluster is nil unless the server manages OBI on Kubernetes.
 	cluster *kubeCluster
+
+	allowActions bool
 }
 
 // NewServer returns an MCP server without connecting to any of the configured endpoints.
@@ -86,6 +100,9 @@ func (s *service) server() *mcp.Server {
 		&mcp.ServerOptions{Instructions: s.instructions()},
 	)
 	s.addInstrumentationTools(server)
+	if s.allowActions {
+		s.addActionTools(server)
+	}
 	if s.tempo != nil {
 		s.addTraceTools(server)
 	}
@@ -97,7 +114,7 @@ func (s *service) server() *mcp.Server {
 }
 
 func newService(cfg Config) (*service, error) {
-	s := &service{}
+	s := &service{allowActions: cfg.AllowActions}
 	var cluster *kubeCluster
 	if cfg.Kubernetes == nil {
 		obi, err := newStaticOBI(cfg.OBIURLs)
@@ -111,6 +128,7 @@ func newService(cfg Config) (*service, error) {
 			return nil, errors.New("installing OBI with a tempo URL needs the OTLP endpoint of that Tempo")
 		}
 		kubernetes.ExternalTraces = cfg.TempoURL != ""
+		kubernetes.AllowActions = cfg.AllowActions
 		var err error
 		if cluster, err = connectCluster(kubernetes); err != nil {
 			return nil, fmt.Errorf("kubernetes: %w", err)
@@ -147,10 +165,14 @@ func newStaticOBI(urls []string) (staticOBI, error) {
 }
 
 func (s *service) instructions() string {
-	if s.cluster == nil {
-		return instructions
+	text := instructions
+	if s.cluster != nil {
+		text += kubernetesInstructions
 	}
-	return instructions + kubernetesInstructions
+	if s.allowActions {
+		text += actionInstructions
+	}
+	return text
 }
 
 func addPrompts(server *mcp.Server) {

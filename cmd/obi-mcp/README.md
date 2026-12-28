@@ -21,11 +21,32 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" \
 | --- | --- | --- |
 | `-obi-url` | `http://127.0.0.1:8089` | Comma-separated OBI API URLs. |
 | `-tempo-url` | none | Tempo query API. Without it the trace tools need an OBI from `install_obi`. |
+| `-allow-actions` | `false` | Let the agent change how functions run. See [Actions](#actions). |
 | `-include-values` | `false` | Show captured function arguments and results to the agent. |
 
 OBI instances do not forward rules to each other. Outside Kubernetes, list the URL
 of every OBI that can run the service. The tools query all of them and report the
 ones that do not answer.
+
+## Actions
+
+With `-allow-actions`, the agent can contain a failure while a permanent fix rolls out,
+using [OBI actions](../../devdocs/dynamic-instrumentation.md#actions). It can skip a Go
+function or replace its arguments, optionally only for calls whose arguments match.
+
+1. `preview_action` counts the calls it would change, without changing any.
+2. `apply_action` makes that exact action live. It is refused until the preview has
+   matched a call.
+3. `remove_instrumentation` restores the original behavior from the next call on.
+
+OBI also needs `dynamic_instrumentation.allow_actions: true`. `install_obi` sets it when
+this flag is set. Live actions need Linux 6.18 or newer on the node that runs the
+service; previews work on older kernels.
+
+The server tells the agent to get your approval before `apply_action`, unless you have
+told it to act on its own. That is guidance, not enforcement: to require approval, do
+not auto-approve `apply_action` in your MCP client. A live action expires after 30
+minutes by default and 240 at most.
 
 ## Kubernetes
 
@@ -72,10 +93,17 @@ already installed, set `-obi-namespace` and `-obi-selector`, and have it listen 
 | `find_functions` | Search the functions of a process. |
 | `instrument` | Add spans to up to 10 functions for at most 60 minutes. |
 | `list_instrumentation` | Rules and the state of their probes. |
-| `remove_instrumentation` | Remove a rule that `instrument` created. |
+| `remove_instrumentation` | Remove spans or an action that this server created. |
 | `find_traces` | Search recent traces of a service. |
 | `get_trace` | Read one trace as a span tree. |
 | `analyze_functions` | Duration, self time, and share of the request per function. |
+
+With `-allow-actions`:
+
+| Tool | Purpose |
+| --- | --- |
+| `preview_action` | Count the calls an action would change. |
+| `apply_action` | Make a previewed action live, or extend a live one. |
 
 On Kubernetes:
 
@@ -93,7 +121,7 @@ prompt that takes a description of the problem.
 - Every rule expires inside OBI, so spans stop even when the agent or this server
   disappears. An OBI without expiry support is refused.
 - Only exact function names are accepted. A glob cannot attach to more than intended.
-- Only rules that `instrument` created can be removed.
+- Only rules that this server created can be removed.
 - Captured arguments and results are withheld unless `-include-values` is set. Other
   span attributes, including `url.full`, database statements and
   `exception.message`, are always returned and can also hold sensitive data.

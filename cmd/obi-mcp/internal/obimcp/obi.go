@@ -77,6 +77,41 @@ type Probe struct {
 	Error       string `json:"error,omitempty"`
 }
 
+// ActionCondition compares an argument with a constant.
+type ActionCondition struct {
+	Arg   string `json:"arg" jsonschema:"argument position; arg0 is the first declared parameter, and a method's receiver is not counted"`
+	Op    string `json:"op,omitempty" jsonschema:"equals (default), not_equals, greater_than or less_than; strings support the first two"`
+	Value string `json:"value"`
+}
+
+// ActionSkip returns to the caller without running the function.
+type ActionSkip struct {
+	Returns []string `json:"returns" jsonschema:"one value for each result, in order: a boolean or integer, an argument to pass through such as arg1, or zero for the Go zero value"`
+}
+
+// Action changes how one function runs.
+type Action struct {
+	Name     string            `json:"name"`
+	Function string            `json:"function"`
+	When     []ActionCondition `json:"when,omitempty"`
+	Skip     *ActionSkip       `json:"skip,omitempty"`
+	SetArgs  map[string]string `json:"set_args,omitempty"`
+	DryRun   bool              `json:"dry_run" jsonschema:"true for a preview, which changes nothing"`
+	TTL      string            `json:"ttl,omitempty"`
+}
+
+// ActionResult is the state of an action in one process.
+type ActionResult struct {
+	PID         int    `json:"pid"`
+	ServiceName string `json:"service_name,omitempty"`
+	DryRun      bool   `json:"dry_run"`
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	Calls       uint64 `json:"calls" jsonschema:"calls since the action was attached"`
+	Matched     uint64 `json:"matched" jsonschema:"calls that were changed, or would be in a preview"`
+}
+
 type spanTarget struct {
 	FunctionSpan string `json:"function_span"`
 }
@@ -96,6 +131,34 @@ type ruleState struct {
 	Origin    string  `json:"origin"`
 	ExpiresAt string  `json:"expires_at"`
 	Probes    []Probe `json:"probes"`
+
+	Service       json.RawMessage `json:"service"`
+	Actions       []Action        `json:"actions"`
+	ActionResults []ActionResult  `json:"action_results"`
+}
+
+type actionRequest struct {
+	Service json.RawMessage `json:"service"`
+	Actions []Action        `json:"actions"`
+}
+
+// actionState is the response to applying an action, which names its results differently from a rule listing.
+type actionState struct {
+	ID        string         `json:"id"`
+	ExpiresAt string         `json:"expires_at"`
+	Results   []ActionResult `json:"actions"`
+}
+
+// failure returns the reasons when the action could not attach to any process.
+func (s *actionState) failure() error {
+	var joined error
+	for _, result := range s.Results {
+		if result.Status != "error" {
+			return nil
+		}
+		joined = errors.Join(joined, fmt.Errorf("PID %d: %s", result.PID, result.Error))
+	}
+	return joined
 }
 
 // obiClient talks to the dynamic instrumentation API of one OBI instance.
@@ -165,6 +228,14 @@ func (c *obiClient) applyRule(ctx context.Context, id string, rule ruleRequest, 
 	var response ruleState
 	query := url.Values{"ttl": {ttl.String()}}
 	err := doJSON(ctx, c.http, http.MethodPut, c.ruleURL(id)+"?"+query.Encode(), rule, &response)
+	return response, err
+}
+
+func (c *obiClient) applyAction(ctx context.Context, id string, service json.RawMessage, action Action, ttl time.Duration) (actionState, error) {
+	var response actionState
+	query := url.Values{"ttl": {ttl.String()}}
+	request := actionRequest{Service: service, Actions: []Action{action}}
+	err := doJSON(ctx, c.http, http.MethodPut, c.ruleURL(id)+"?"+query.Encode(), request, &response)
 	return response, err
 }
 

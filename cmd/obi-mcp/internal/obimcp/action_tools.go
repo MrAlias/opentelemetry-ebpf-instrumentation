@@ -24,7 +24,7 @@ const (
 func (s *service) addActionTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "preview_action",
-		Description: "Prepare a mitigation for a Go function and count the calls it would change, without changing anything. Skip the function and return chosen values, or run it with replaced arguments. Read the function's source first: argument and result positions depend on its signature.",
+		Description: "Prepare a mitigation for a Go function and count the calls it would change, without changing anything. Skip the function and return chosen values, or run it with replaced arguments. Call describe_function first for the names of the arguments and the number of results.",
 		Annotations: &mcp.ToolAnnotations{Title: "Preview an action", DestructiveHint: new(false), OpenWorldHint: new(false)},
 	}, s.previewAction)
 	mcp.AddTool(server, &mcp.Tool{
@@ -49,6 +49,8 @@ type actionOutput struct {
 	Rules     []RuleInstance `json:"rules"`
 	NextStep  string         `json:"next_step"`
 	OBIErrors []OBIError     `json:"obi_errors,omitempty"`
+
+	CannotGoLive []OBIError `json:"cannot_go_live,omitempty" jsonschema:"nodes where apply_action will fail, and why"`
 }
 
 func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, input previewActionInput) (*mcp.CallToolResult, actionOutput, error) {
@@ -84,11 +86,30 @@ func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, inp
 	}
 	output.OBIErrors = slices.Concat(failed, output.OBIErrors)
 	output.Rules = actionRules(applied)
+	output.CannotGoLive = liveActionProblems(ctx, applied)
 	output.NextStep = "Nothing has changed yet. Wait for traffic, then compare matched with calls in list_instrumentation. Call apply_action once the matched calls are the ones you intend to change."
 	if hasActionStatus(applied, "pending") {
 		output.NextStep = "The preview is still loading. Poll list_instrumentation until it is attached."
 	}
+	if len(output.CannotGoLive) != 0 {
+		output.NextStep += " It cannot go live everywhere: see cannot_go_live."
+	}
 	return nil, output, nil
+}
+
+// liveActionProblems warns early about kernels that only support previews.
+func liveActionProblems(ctx context.Context, applied []appliedAction) []OBIError {
+	clients := make([]*obiClient, 0, len(applied))
+	for i := range applied {
+		clients = append(clients, applied[i].target.client)
+	}
+	var problems []OBIError
+	for _, result := range queryAll(clients, func(client *obiClient) (actionSupport, error) { return client.actionSupport(ctx) }) {
+		if result.err == nil && !result.value.Live {
+			problems = append(problems, OBIError{OBI: result.client.name, Error: result.value.Reason})
+		}
+	}
+	return problems
 }
 
 type applyActionInput struct {

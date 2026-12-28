@@ -79,7 +79,7 @@ type Probe struct {
 
 // ActionCondition compares an argument with a constant.
 type ActionCondition struct {
-	Arg   string `json:"arg" jsonschema:"argument position; arg0 is the first declared parameter, and a method's receiver is not counted"`
+	Arg   string `json:"arg" jsonschema:"argument name from describe_function, such as arg0"`
 	Op    string `json:"op,omitempty" jsonschema:"equals (default), not_equals, greater_than or less_than; strings support the first two"`
 	Value string `json:"value"`
 }
@@ -135,6 +135,12 @@ type ruleState struct {
 	Service       json.RawMessage `json:"service"`
 	Actions       []Action        `json:"actions"`
 	ActionResults []ActionResult  `json:"action_results"`
+}
+
+// actionSupport tells whether actions can run live, or only as previews.
+type actionSupport struct {
+	Live   bool   `json:"live"`
+	Reason string `json:"reason"`
 }
 
 type actionRequest struct {
@@ -214,6 +220,27 @@ func (c *obiClient) symbols(ctx context.Context, selector Selector) ([]processSy
 	query := url.Values{"service": {string(criteria)}}
 	err = doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/symbols?"+query.Encode(), nil, &response)
 	return response.Processes, err
+}
+
+func (c *obiClient) signatures(ctx context.Context, selector Selector, function string) ([]processSignature, error) {
+	criteria, err := json.Marshal([]Selector{selector})
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Processes []processSignature `json:"processes"`
+	}
+	query := url.Values{"service": {string(criteria)}, "function": {function}}
+	err = doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/signature?"+query.Encode(), nil, &response)
+	return response.Processes, err
+}
+
+func (c *obiClient) actionSupport(ctx context.Context) (actionSupport, error) {
+	var response struct {
+		Actions actionSupport `json:"actions"`
+	}
+	err := doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/capabilities", nil, &response)
+	return response.Actions, err
 }
 
 func (c *obiClient) rules(ctx context.Context) ([]ruleState, error) {

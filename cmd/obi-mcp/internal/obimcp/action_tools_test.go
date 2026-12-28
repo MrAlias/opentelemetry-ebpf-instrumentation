@@ -45,12 +45,23 @@ func (t *actionTracer) AttachLiveAction(_ app.PID, action *config.DynamicActionS
 	return actionLink{t}, nil
 }
 
+func (*actionTracer) ResolveLiveSignature(_ app.PID, function string) (config.DynamicFunctionSignature, error) {
+	if function != "main.applyCoupon" {
+		return config.DynamicFunctionSignature{}, errors.New("not found")
+	}
+	return config.DynamicFunctionSignature{
+		Source: "main.go:7", Args: []config.DynamicFunctionValue{{Name: "arg0", Parameter: "code", Type: "string", Kind: config.DynamicValueString}},
+		Results: []config.DynamicFunctionValue{{Name: "return0", Type: "int", Kind: config.DynamicValueInt}},
+	}, nil
+}
+
 func startActionOBI(t *testing.T, allowed bool) (*actionTracer, *liveprober.Manager, *httptest.Server) {
 	t.Helper()
 	manager, server := startOBI(t)
 	cfg := config.DefaultDynamicInstrumentationConfig()
 	cfg.AllowActions = allowed
 	manager.Configure(cfg, fakeTracer{}, nil)
+	manager.SetLiveActionCheck(func() error { return nil })
 	tracer := &actionTracer{}
 	require.NoError(t, manager.RegisterTarget(os.Getpid(), 1, tracer, nil))
 	return tracer, manager, server
@@ -81,6 +92,7 @@ func TestActionLifecycle(t *testing.T) {
 
 	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
 	require.True(t, tracer.attached.DryRun)
+	require.Empty(t, preview.CannotGoLive)
 	require.Equal(t, "attached", preview.Rules[0].ActionResults[0].Status)
 
 	apply := map[string]any{"rule_id": preview.RuleID, "ttl_minutes": 120}
@@ -108,6 +120,31 @@ func TestActionLifecycle(t *testing.T) {
 
 	callToolOK[removeInstrumentationOutput](t, session, "remove_instrumentation", map[string]any{"rule_id": preview.RuleID})
 	require.Nil(t, tracer.attached)
+}
+
+func TestDescribeFunction(t *testing.T) {
+	_, _, obi := startActionOBI(t, false)
+	session := connect(t, Config{OBIURLs: []string{obi.URL}})
+	request := func(function string) map[string]any {
+		return map[string]any{"service": selfSelector(), "function": function}
+	}
+	described := callToolOK[describeFunctionOutput](t, session, "describe_function", request("main.applyCoupon"))
+	require.Len(t, described.Processes, 1)
+	require.Equal(t, "code", described.Processes[0].Signature.Args[0].Parameter)
+	require.Len(t, described.Processes[0].Signature.Results, 1)
+
+	described = callToolOK[describeFunctionOutput](t, session, "describe_function", request("main.missing"))
+	require.Equal(t, "not found", described.Processes[0].Error)
+	require.True(t, callTool(t, session, "describe_function", request("")).IsError)
+}
+
+func TestPreviewWarnsWhenItCannotGoLive(t *testing.T) {
+	_, manager, obi := startActionOBI(t, true)
+	manager.SetLiveActionCheck(func() error { return errors.New("old kernel") })
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
+	require.Len(t, preview.CannotGoLive, 1)
+	require.Equal(t, "old kernel", preview.CannotGoLive[0].Error)
 }
 
 func TestApplyActionLeavesNothingBehindOnFailure(t *testing.T) {

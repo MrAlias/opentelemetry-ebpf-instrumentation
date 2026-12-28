@@ -136,7 +136,7 @@ type ServiceProcess struct {
 	Executable       string `json:"executable,omitempty"`
 	Ready            bool   `json:"ready" jsonschema:"whether probes can attach now"`
 
-	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"values for the service selector fields of the same name"`
+	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"values for the service selector fields of the same name; open_ports can include temporary client ports, usually 32768 and up, so select by a lower one"`
 }
 
 type listServicesOutput struct {

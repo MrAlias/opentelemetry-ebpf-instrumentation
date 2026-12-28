@@ -41,7 +41,7 @@ function or replace its arguments, optionally only for calls whose arguments mat
 
 OBI also needs `dynamic_instrumentation.allow_actions: true`. `install_obi` sets it when
 this flag is set. Live actions need Linux 6.18 or newer on the node that runs the
-service; previews work on older kernels.
+service; previews work on older kernels and say when they cannot go live.
 
 The server tells the agent to get your approval before `apply_action`, unless you have
 told it to act on its own. That is guidance, not enforcement: to require approval, do
@@ -91,6 +91,7 @@ already installed, set `-obi-namespace` and `-obi-selector`, and have it listen 
 | --- | --- |
 | `list_services` | Processes OBI is attached to. |
 | `find_functions` | Search the functions of a process. |
+| `describe_function` | Declaration, arguments and results of a Go function. |
 | `instrument` | Add spans to up to 10 functions for at most 60 minutes. |
 | `list_instrumentation` | Rules and the state of their probes. |
 | `remove_instrumentation` | Remove spans or an action that this server created. |

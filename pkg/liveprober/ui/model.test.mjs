@@ -55,7 +55,7 @@ test("conditions match like the kernel does", () => {
 });
 
 test("a draft becomes an action and back", () => {
-  const draft = { mode: "skip", when: [{ arg: "arg0", op: "equals", value: "FROG20" }], returns: { return0: { choice: "arg1" } }, setArgs: {} };
+  const draft = { mode: "skip", error: "", when: [{ arg: "arg0", op: "equals", value: "FROG20" }], returns: { return0: { choice: "arg1" } }, setArgs: {} };
   assert.deepEqual(model.draftProblems(draft, applyCoupon), {});
   const action = model.draftAction(draft, applyCoupon, "main.applyCoupon", { name: "x", dryRun: true, ttl: "15m" });
   assert.deepEqual(action.skip, { returns: ["arg1"] });
@@ -78,7 +78,7 @@ test("callers are warned about nil results", () => {
   const signature = { args: [], results: [{ name: "return0", type: "*Order", kind: "nilable" }, { name: "return1", type: "error", kind: "nilable" }] };
   const warnings = model.draftWarnings(model.emptyDraft(signature), signature).join("\n");
   assert.match(warnings, /every call/);
-  assert.match(warnings, /can crash/);
+  assert.match(warnings, /can fail/);
   assert.match(warnings, /believe that the call succeeded/);
 });
 
@@ -109,4 +109,30 @@ test("processes to add are the ones that OBI neither observes nor excludes", () 
   assert.deepEqual(candidates.map((item) => item.processes.map(({ pid }) => pid)), [[3, 4], [1], [2]]);
   assert.deepEqual(model.searchCandidates(candidates, "").map(({ name }) => name), ["api"]);
   assert.deepEqual(model.searchCandidates(candidates, "bash 2").map(({ processes: [{ pid }] }) => pid), [2]);
+});
+
+test("functions that can fail offer an error, constants for text, and JSON values", () => {
+  const signature = {
+    can_fail: true,
+    args: [{ name: "arg0", parameter: "sku", type: "any", kind: "any", bits: 0 }, { name: "arg1", type: "double", kind: "decimal", bits: 64 }],
+    results: [{ name: "return0", type: "String", kind: "string", bits: 0 }],
+  };
+  assert.deepEqual(model.replacementChoices(signature.results[0], signature).map(({ id }) => id), ["constant", "zero"]);
+  assert.deepEqual(model.replacementChoices(applyCoupon.args[0], applyCoupon).map(({ id }) => id), ["zero"]);
+
+  const draft = { ...model.emptyDraft(signature), mode: "fail" };
+  assert.ok(model.draftProblems(draft, signature).error);
+  draft.error = "out of stock";
+  draft.when.push({ arg: "arg1", op: "greater_than", value: "1.5" });
+  assert.deepEqual(model.draftProblems(draft, signature), {});
+  const action = model.draftAction(draft, signature, "f", { name: "fail f", dryRun: true, ttl: "15m" });
+  assert.deepEqual(action.skip, { error: "out of stock" });
+  assert.equal(model.actionDraft(action, signature).mode, "fail");
+  assert.match(model.describeAction(action, signature), /fail with "out of stock"/);
+  assert.ok(model.matchesConditions({ arg1: "2.25" }, draft.when));
+  assert.ok(!model.matchesConditions({ arg1: "1.25" }, draft.when));
+
+  draft.mode = "skip";
+  draft.returns.return0 = { choice: "constant", value: "zero" };
+  assert.ok(model.draftProblems(draft, signature).return0);
 });

@@ -175,8 +175,8 @@ export function matchesConditions(values, conditions) {
     switch (op) {
       case "equals": return sameValue(captured, value);
       case "not_equals": return !sameValue(captured, value);
-      case "greater_than": return compareIntegers(captured, value) > 0;
-      case "less_than": return compareIntegers(captured, value) < 0;
+      case "greater_than": return compareNumbers(captured, value) > 0;
+      case "less_than": return compareNumbers(captured, value) < 0;
       default: return false;
     }
   });
@@ -195,6 +195,13 @@ function sameValue(captured, value) {
   const [a, b] = [toInteger(captured), toInteger(value)];
   // Strings of digits, such as "007", only match exactly.
   return a !== null && b !== null && /^(true|false)$/.test(value) && a === b;
+}
+
+function compareNumbers(captured, value) {
+  // Integers can exceed the precision of a number.
+  if (toInteger(captured) !== null && toInteger(value) !== null) return compareIntegers(captured, value);
+  const [a, b] = [Number(captured), Number(value)];
+  return a > b ? 1 : a < b ? -1 : 0;
 }
 
 function compareIntegers(captured, value) {
@@ -216,13 +223,15 @@ export function valueLabel({ parameter, name }) {
 
 export function conditionOperators(kind) {
   if (kind === "string" || kind === "bool") return ["equals", "not_equals"];
-  if (kind === "int" || kind === "uint") return ["equals", "not_equals", "greater_than", "less_than"];
+  if (["int", "uint", "decimal", "any"].includes(kind)) return ["equals", "not_equals", "greater_than", "less_than"];
   return [];
 }
 
 export function validateValue(kind, bits, text) {
   if (kind === "bool") return /^(true|false)$/.test(text) ? "" : "Use true or false.";
-  if (kind === "string") {
+  if (kind === "decimal") return /^-?\d+(\.\d+)?$/.test(text) ? "" : "Enter a number.";
+  if (kind === "string" && bits === 16) return text.length === 1 ? "" : "Enter exactly one character.";
+  if (kind === "string" || kind === "any") {
     return new TextEncoder().encode(text).length > 64 ? "Text is limited to 64 bytes." : "";
   }
   if (!/^-?\d+$/.test(text)) return "Enter a whole number.";
@@ -234,11 +243,12 @@ export function validateValue(kind, bits, text) {
 }
 
 /** The values that an action can write to target: a constant, an argument of the same type, or zero. */
-export function replacementChoices(target, args) {
-  const writable = ["bool", "int", "uint", "string", "nilable"].includes(target.kind);
+export function replacementChoices(target, { args, can_fail: canFail }) {
+  const writable = ["bool", "int", "uint", "string", "decimal", "any", "nilable"].includes(target.kind);
   if (!writable) return [];
   const choices = [];
-  if (target.kind !== "string" && target.kind !== "nilable") choices.push({ id: "constant", label: "this value" });
+  // Without exceptions, as in Go, there is no runtime that could allocate a new text.
+  if (target.kind !== "nilable" && (target.kind !== "string" || canFail)) choices.push({ id: "constant", label: "this value" });
   if (target.kind !== "nilable") {
     for (const arg of args) {
       if (arg.kind === target.kind && arg.bits === target.bits && arg.name !== target.name) {
@@ -246,7 +256,7 @@ export function replacementChoices(target, args) {
       }
     }
   }
-  const zero = { bool: "false", int: "0", uint: "0", string: "empty text", nilable: "nil" }[target.kind];
+  const zero = { bool: "false", int: "0", uint: "0", string: "empty text", decimal: "0", any: "undefined", nilable: canFail ? "null" : "nil" }[target.kind];
   choices.push({ id: "zero", label: zero });
   return choices;
 }
@@ -259,7 +269,9 @@ export function draftProblems(draft, signature) {
     const problem = arg ? validateValue(arg.kind, arg.bits, condition.value) : "Choose an argument.";
     if (problem) problems[`when${i}`] = problem;
   });
-  if (draft.mode === "skip") {
+  if (draft.mode === "fail") {
+    if (!draft.error.trim()) problems.error = "Enter a message.";
+  } else if (draft.mode === "skip") {
     signature.results.forEach((result) => addReplacementProblem(problems, result, draft.returns[result.name]));
   } else {
     const replaced = Object.keys(draft.setArgs);
@@ -276,7 +288,9 @@ export function draftProblems(draft, signature) {
 function addReplacementProblem(problems, target, replacement) {
   if (!replacement?.choice) problems[target.name] = "Choose a value.";
   else if (replacement.choice === "constant") {
-    const problem = validateValue(target.kind, target.bits, replacement.value ?? "");
+    const value = replacement.value ?? "";
+    const problem = /^(zero|arg\d+)$/.test(value) ? `"${value}" has a special meaning and cannot be used as a value.`
+      : validateValue(target.kind, target.bits, value);
     if (problem) problems[target.name] = problem;
   }
 }
@@ -288,7 +302,9 @@ function replacementValue(replacement) {
 export function draftAction(draft, signature, functionName, { name, dryRun, ttl }) {
   const action = { name, function: functionName, dry_run: dryRun, ttl };
   if (draft.when.length) action.when = draft.when.map(({ arg, op, value }) => ({ arg, op, value }));
-  if (draft.mode === "skip") {
+  if (draft.mode === "fail") {
+    action.skip = { error: draft.error };
+  } else if (draft.mode === "skip") {
     action.skip = { returns: signature.results.map((result) => replacementValue(draft.returns[result.name])) };
   } else {
     action.set_args = Object.fromEntries(
@@ -303,7 +319,8 @@ export function actionDraft(action, signature) {
   const replacement = (value) => (value === "zero" || signature.args.some((arg) => arg.name === value)
     ? { choice: value } : { choice: "constant", value });
   return {
-    mode: action.skip ? "skip" : "set_args",
+    mode: action.skip?.error ? "fail" : action.skip ? "skip" : "set_args",
+    error: action.skip?.error || "",
     when: (action.when || []).map(({ arg, op, value }) => ({ arg, op: op || "equals", value })),
     returns: Object.fromEntries((action.skip?.returns || []).map((value, i) => [`return${i}`, replacement(value)])),
     setArgs: Object.fromEntries(Object.entries(action.set_args || {}).map(([arg, value]) => [arg, replacement(value)])),
@@ -315,7 +332,7 @@ export function emptyDraft(signature) {
   const returns = Object.fromEntries(
     signature.results.filter(({ kind }) => kind === "nilable").map(({ name }) => [name, { choice: "zero" }]),
   );
-  return { mode: "skip", when: [], returns, setArgs: {} };
+  return { mode: "skip", error: "", when: [], returns, setArgs: {} };
 }
 
 /** What can go wrong in the caller, in the person's terms. */
@@ -327,8 +344,10 @@ export function draftWarnings(draft, signature) {
       if (result.kind !== "nilable") continue;
       warnings.push(result.type === "error"
         ? "The returned error is nil, so the caller will believe that the call succeeded."
-        : `The caller gets nil for ${valueLabel(result)} (${result.type}). If it does not check for nil, the service can crash.`);
+        : `The caller gets ${signature.can_fail ? "null" : "nil"} for ${valueLabel(result)} (${result.type}). If it does not expect that, the service can fail.`);
     }
+  }
+  if (draft.mode !== "set_args") {
     warnings.push("Skipping also skips side effects, such as saving data or releasing a lock.");
   }
   return warnings;
@@ -340,8 +359,8 @@ export function describeAction(action, signature) {
     return value ? valueLabel(value) : name;
   };
   const written = (value) => (/^arg\d+$/.test(value) ? label(value) : value === "" ? '""' : value);
-  const what = action.skip
-    ? `skip and return ${action.skip.returns.length ? action.skip.returns.map(written).join(", ") : "nothing"}`
+  const what = action.skip?.error ? `skip and fail with "${action.skip.error}"` : action.skip
+    ? `skip and return ${action.skip.returns?.length ? action.skip.returns.map(written).join(", ") : "nothing"}`
     : `run with ${Object.entries(action.set_args || {}).map(([arg, value]) => `${label(arg)} = ${written(value)}`).join(", ")}`;
   if (!action.when?.length) return `Every call: ${what}`;
   const conditions = action.when.map(({ arg, op, value }) => `${label(arg)} ${operators[op || "equals"]} "${value}"`);

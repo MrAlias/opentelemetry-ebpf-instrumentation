@@ -69,13 +69,15 @@ export const composer = {
   },
 };
 
+/** Why an action on this function cannot go live. Some languages do not depend on the kernel. */
+const liveError = () => (view.signature ? view.signature.live_error || "" : view.capability?.live ? "" : view.capability?.reason || "OBI cannot tell yet.");
+
 function unavailable() {
   const { service, signature, signatureError, capability } = view;
   if (!service) return el("p", { class: "muted" }, "The service is not running.");
   if (capability && !capability.allowed) {
     return el("p", {}, `Changing services is turned off. ${capability.reason?.includes("allow_actions") ? "Set dynamic_instrumentation.allow_actions to true in OBI's configuration and restart it." : capability.reason || ""}`);
   }
-  if (service.language && service.language !== "go") return el("p", {}, "Only Go functions can be changed. You can still watch this one.");
   if (signature?.action_error) return el("p", {}, `This function cannot be changed safely: ${signature.action_error}. Try the function that calls it.`);
   if (signatureError) return el("p", { class: "error" }, signatureError);
   return el("p", { class: "muted" }, "Reading its arguments…");
@@ -84,7 +86,7 @@ function unavailable() {
 // ---- The action that runs now
 
 function current() {
-  const { item, signature, busy, capability } = view;
+  const { item, signature, busy } = view;
   const live = item.kind === "live";
   const share = item.calls ? Math.round((100 * item.matched) / item.calls) : 0;
   const counted = item.matched
@@ -99,10 +101,10 @@ function current() {
     item.error ? el("p", { class: "error" }, item.error)
       : el("p", {}, el("strong", { class: "tally" }, item.status === "attached" ? counted : "Attaching to the service…"),
         !live && " Nothing has changed yet."),
-    !live && capability && !capability.live && el("p", { class: "error" }, `It cannot go live here: ${capability.reason}`),
+    !live && liveError() && el("p", { class: "error" }, `It cannot go live here: ${liveError()}`),
     item.rule.editable && el("div", { class: "buttons" },
       !live && button("go-live", busy ? "Working…" : `${item.matched ? "Make it live" : "Make it live anyway"} for ${durations[liveTTL]}`, () => apply(view.item.action, false),
-        { class: "undo", disabled: !capability?.live || item.status !== "attached" }),
+        { class: "undo", disabled: Boolean(liveError()) || item.status !== "attached" }),
       live && button("extend", busy ? "Working…" : `Restart the ${durations[liveTTL]}`, () => apply(view.item.action, false)),
       button("edit", "Edit", edit),
       view.undoButton(view.item)),
@@ -147,7 +149,7 @@ function form() {
   return [
     el("h2", {}, "Change what it does"),
     el("fieldset", {}, el("legend", {}, "Which calls"), ...conditionRows()),
-    el("fieldset", {}, el("legend", {}, "What happens instead"), modeChoice(), ...(draft.mode === "skip" ? returnRows() : argumentRows())),
+    el("fieldset", {}, el("legend", {}, "What happens instead"), modeChoice(), ...({ skip: returnRows, fail: errorRow, set_args: argumentRows })[draft.mode]()),
     el("ul", { id: "warnings" }),
     el("div", { class: "buttons" },
       el("label", { for: "ttl" }, "Once live, keep it for"),
@@ -162,7 +164,7 @@ function form() {
 }
 
 async function submitDraft(dryRun) {
-  const name = `${draft.mode === "skip" ? "skip" : "change"} ${model.splitSymbol(view.symbol, "go").name}`;
+  const name = `${{ skip: "skip", fail: "fail", set_args: "change" }[draft.mode]} ${model.splitSymbol(view.symbol, view.service.language).name}`;
   const action = model.draftAction(draft, view.signature, view.symbol, { name, dryRun, ttl: previewTTL });
   await apply(action, dryRun);
   if (view.item && !view.item.error) editing = false;
@@ -213,24 +215,26 @@ function constant(id, target, holder) {
   }
   return el("input", {
     id, type: "text", value: holder.value ?? "", "aria-label": "Value", autocomplete: "off", spellcheck: "false",
-    inputmode: target.kind === "string" ? "text" : "numeric", placeholder: target.kind === "string" ? "empty text" : "number",
+    inputmode: { int: "numeric", uint: "numeric", decimal: "decimal" }[target.kind] || "text",
+    placeholder: { string: "empty text", any: "7, true, null, text or JSON" }[target.kind] || "number",
     oninput: (event) => { holder.value = event.target.value; changed(); },
   });
 }
 
 function modeChoice() {
-  const writable = view.signature.args.some((arg) => model.replacementChoices(arg, view.signature.args).length);
+  const writable = view.signature.args.some((arg) => model.replacementChoices(arg, view.signature).length);
   const option = (mode, label, disabled) => el("label", { class: "check" },
     el("input", { type: "radio", name: "mode", id: `mode-${mode}`, checked: draft.mode === mode, disabled, onchange: () => { draft.mode = mode; rebuild(); } }), ` ${label}`);
   const float = view.signature.results.some((result) => result.kind === "float");
   return el("div", { class: "row" },
     option("skip", float ? "Skip it (not possible, because it returns a decimal number)" : "Skip it and return right away", float),
+    view.signature.can_fail && option("fail", "Skip it and fail"),
     option("set_args", "Run it with other arguments", !writable));
 }
 
 function replacementRow(target, replacements, label) {
   const holder = replacements[target.name] ||= {};
-  const choices = model.replacementChoices(target, view.signature.args);
+  const choices = model.replacementChoices(target, view.signature);
   return el("div", { class: "row" },
     label,
     choices.length === 1
@@ -250,9 +254,19 @@ function returnRows() {
     el("span", {}, `Return ${result.parameter ? `${result.parameter} ` : ""}`, el("code", {}, result.type))));
 }
 
+function errorRow() {
+  return [el("div", { class: "row" },
+    el("label", { for: "error" }, "Error message"),
+    el("input", {
+      id: "error", type: "text", value: draft.error, autocomplete: "off", placeholder: "Shown to the caller",
+      oninput: (event) => { draft.error = event.target.value; changed(); },
+    }),
+    problem("error"))];
+}
+
 function argumentRows() {
   return view.signature.args.map((arg) => {
-    const choices = model.replacementChoices(arg, view.signature.args);
+    const choices = model.replacementChoices(arg, view.signature);
     const name = [`${model.valueLabel(arg)} `, el("code", {}, arg.type)];
     if (!choices.length) return el("div", { class: "row muted" }, el("span", {}, name, " cannot be replaced"));
     const label = el("label", { class: "check" }, el("input", {
@@ -283,7 +297,7 @@ function check() {
   const blocked = Object.keys(problems).length > 0 || view.busy;
   for (const id of ["preview", "update"]) {
     const button = container.querySelector(`#${id}`);
-    if (button) button.disabled = blocked || (id === "update" && !view.capability?.live);
+    if (button) button.disabled = blocked || (id === "update" && Boolean(liveError()));
   }
   container.querySelector("#warnings")?.replaceChildren(...model.draftWarnings(draft, view.signature).map((warning) => el("li", {}, warning)));
 }

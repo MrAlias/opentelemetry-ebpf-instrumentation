@@ -330,7 +330,7 @@ async function loadSelection() {
   const service = selectedService();
   if (!service) return;
   // A runtime such as Node.js lists its functions only after OBI attached to it.
-  if (service.ready && !state.serviceReady) {
+  if (service.ready && (!state.serviceReady || state.functions?.length === 0)) {
     state.pendingFunctions = true;
     state.pendingSignature = Boolean(state.symbol);
   }

@@ -324,7 +324,8 @@ do by hand what an [agent](#ai-agents) does, or to see and undo what an agent di
 2. **Watch** its calls. The page shows how long each call takes and which values it
    carries. This adds a span rule that expires after 15 minutes.
 3. **Change** what it does. Click a value to target the calls that have
-   it, then skip those calls or replace an argument. A change always starts as a preview.
+   it, then skip those calls or replace an argument. In languages with exceptions, a
+   skipped call can also fail with an error. A change always starts as a preview.
    Once you make it live, it stays at the top of every page with its **Undo** button.
 
 To look at a process that OBI does not observe, click **Add a service**, find it, and click

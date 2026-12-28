@@ -1,0 +1,97 @@
+{
+  "trace": {
+    "resourceSpans": [
+      {
+        "resource": {
+          "attributes": [
+            {
+              "key": "service.name",
+              "value": {
+                "stringValue": "inventory"
+              }
+            }
+          ]
+        },
+        "scopeSpans": [
+          {
+            "spans": [
+              {
+                "spanId": "AAAAAAAAAAQ=",
+                "name": "GET /availability",
+                "startTimeUnixNano": "1920000000",
+                "endTimeUnixNano": "1925000000",
+                "attributes": [],
+                "status": {},
+                "parentSpanId": "AAAAAAAAAAM="
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "resource": {
+          "attributes": [
+            {
+              "key": "service.name",
+              "value": {
+                "stringValue": "coupon-checkout"
+              }
+            }
+          ]
+        },
+        "scopeSpans": [
+          {
+            "spans": [
+              {
+                "spanId": "AAAAAAAAAAM=",
+                "name": "main.applyCoupon",
+                "startTimeUnixNano": "1020000000",
+                "endTimeUnixNano": "1920000000",
+                "attributes": [
+                  {
+                    "key": "arg0",
+                    "value": {
+                      "stringValue": "FROG20"
+                    }
+                  },
+                  {
+                    "key": "return0",
+                    "value": {
+                      "stringValue": "8001"
+                    }
+                  }
+                ],
+                "status": {},
+                "parentSpanId": "AAAAAAAAAAI="
+              },
+              {
+                "spanId": "AAAAAAAAAAI=",
+                "name": "main.checkout",
+                "startTimeUnixNano": "1010000000",
+                "endTimeUnixNano": "1960000000",
+                "attributes": [],
+                "status": {},
+                "parentSpanId": "AAAAAAAAAAE="
+              },
+              {
+                "spanId": "AAAAAAAAAAE=",
+                "name": "POST /checkout",
+                "startTimeUnixNano": "1000000000",
+                "endTimeUnixNano": "2000000000",
+                "attributes": [
+                  {
+                    "key": "http.response.status_code",
+                    "value": {
+                      "intValue": "200"
+                    }
+                  }
+                ],
+                "status": {}
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

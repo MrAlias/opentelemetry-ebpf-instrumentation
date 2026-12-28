@@ -66,6 +66,11 @@ curl -X PUT http://127.0.0.1:8089/v1/dynamic-instrumentation/rules/checkout \
 stable rule ID derived from it. Rules remain active for processes discovered
 later, until removed or OBI exits. API rules are held in memory.
 
+Both endpoints accept a `ttl` query parameter, such as `?ttl=15m`, that removes
+the rule and its probes after that time. The response and the rule listing then
+include `expires_at`. Applying the rule again replaces its expiry; without `ttl`
+the rule does not expire. This is separate from the `ttl` configuration option.
+
 The response contains `id` and a `probes` list with the host PID, resolved function,
 span name, OpenTelemetry service name and namespace, status, and any error.
 `attached` means the kernel accepted a uprobe attachment or the Java agent
@@ -86,6 +91,14 @@ URL-encoded JSON `service` array:
 ```sh
 curl --get http://127.0.0.1:8089/v1/dynamic-instrumentation/probes \
   --data-urlencode 'service=[{"target_pids":[1234]}]'
+```
+
+List the discovered processes without reading their symbols, optionally with the
+same filter. `ready` is false while OBI has not attached to the process, during
+which its probes stay pending:
+
+```sh
+curl http://127.0.0.1:8089/v1/dynamic-instrumentation/processes
 ```
 
 List the available function symbols in each matching process's main executable,
@@ -140,6 +153,11 @@ The earlier prober API remains available at `/v1/probes`: PUT accepts `generatio
 `pid`, ELF file `offset`, `span_name`, and optional `ttl_seconds`. GET lists these
 legacy probes and DELETE removes one by ID. These are entry-only marker spans;
 the named-function API above resolves addresses and return sites inside OBI.
+
+## AI agents
+
+[`obi-mcp`](../cmd/obi-mcp/README.md) is an MCP server that lets an AI agent find
+functions, add expiring spans, and analyze the resulting traces through this API.
 
 ## Reload and limits
 

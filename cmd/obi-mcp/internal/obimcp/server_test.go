@@ -1,0 +1,323 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package obimcp
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/obi/pkg/appolly/app"
+	"go.opentelemetry.io/obi/pkg/appolly/app/svc"
+	"go.opentelemetry.io/obi/pkg/appolly/services"
+	"go.opentelemetry.io/obi/pkg/config"
+	"go.opentelemetry.io/obi/pkg/liveprober"
+)
+
+var testSymbols = []string{"github.com/acme/shop.Price", "main.applyCoupon", "main.checkout", "runtime.main"}
+
+type fakeTracer struct{}
+
+func (fakeTracer) AttachLiveSpan(app.PID, uint32, *config.CustomSpanSpec, uint64, string, uint64) (io.Closer, error) {
+	return io.NopCloser(nil), nil
+}
+
+func (fakeTracer) ResolveLiveSymbols(_ app.PID, pattern string) ([]string, error) {
+	if pattern == "*" {
+		return testSymbols, nil
+	}
+	if slices.Contains(testSymbols, pattern) {
+		return []string{pattern}, nil
+	}
+	return nil, errors.New("symbol not found")
+}
+
+// startOBI serves the real dynamic instrumentation API for the test process itself.
+func startOBI(t *testing.T) (*liveprober.Manager, *httptest.Server) {
+	t.Helper()
+	manager := liveprober.New()
+	pid := os.Getpid()
+	manager.ObserveProcess(pid, func(criteria services.GlobDefinitionCriteria) bool {
+		return len(criteria) == 1 && slices.Contains(criteria[0].PIDs, uint32(pid))
+	})
+	require.NoError(t, manager.RegisterTarget(pid, 1, fakeTracer{}, nil))
+	manager.SetService(pid, svc.Attrs{UID: svc.UID{Name: "checkout"}, SDKLanguage: svc.InstrumentableGolang})
+	server := httptest.NewServer(manager.Handler())
+	t.Cleanup(func() {
+		server.Close()
+		require.NoError(t, manager.Close())
+	})
+	return manager, server
+}
+
+func connect(t *testing.T, cfg Config) *mcp.ClientSession {
+	t.Helper()
+	server, err := NewServer(cfg)
+	require.NoError(t, err)
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	_, err = server.Connect(t.Context(), serverTransport, nil)
+	require.NoError(t, err)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), clientTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func callTool(t *testing.T, session *mcp.ClientSession, name string, arguments map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: arguments})
+	require.NoError(t, err)
+	return result
+}
+
+func callToolOK[T any](t *testing.T, session *mcp.ClientSession, name string, arguments map[string]any) T {
+	t.Helper()
+	result := callTool(t, session, name, arguments)
+	require.False(t, result.IsError, resultText(result))
+	var output T
+	require.NoError(t, json.Unmarshal([]byte(resultText(result)), &output))
+	return output
+}
+
+func resultText(result *mcp.CallToolResult) string {
+	return result.Content[0].(*mcp.TextContent).Text
+}
+
+func selfSelector() map[string]any {
+	return map[string]any{"target_pids": []int{os.Getpid()}}
+}
+
+func TestInstrumentationLifecycle(t *testing.T) {
+	manager, obi := startOBI(t)
+	session := connect(t, Config{OBIURLs: []string{obi.URL}})
+
+	listed := callToolOK[listServicesOutput](t, session, "list_services", nil)
+	require.Len(t, listed.Services, 1)
+	require.Equal(t, "checkout", listed.Services[0].ServiceName)
+	require.True(t, listed.Services[0].Ready)
+
+	manager.ObserveProcess(os.Getppid(), func(services.GlobDefinitionCriteria) bool { return false })
+	listed = callToolOK[listServicesOutput](t, session, "list_services", nil)
+	require.Len(t, listed.Services, 1)
+	require.Equal(t, 1, listed.Unready)
+	require.Len(t, callToolOK[listServicesOutput](t, session, "list_services", map[string]any{"include_unready": true}).Services, 2)
+
+	found := callToolOK[findFunctionsOutput](t, session, "find_functions", map[string]any{"service": selfSelector(), "query": "COUPON"})
+	require.Equal(t, []FunctionMatch{{Function: "main.applyCoupon", Scope: scopeApplication, PIDs: []int{os.Getpid()}}}, found.Functions)
+	require.Empty(t, manager.ListFunctions(nil), "searching must not attach probes")
+
+	created := callToolOK[instrumentOutput](t, session, "instrument", map[string]any{
+		"service": selfSelector(), "functions": []string{"main.applyCoupon"}, "name": "slow",
+	})
+	require.True(t, strings.HasPrefix(created.RuleID, rulePrefix+"slow-"), created.RuleID)
+	require.NotEmpty(t, created.Rules[0].ExpiresAt)
+	require.Equal(t, "attached", created.Rules[0].Probes[0].Status)
+	require.Equal(t, "main.applyCoupon", created.Rules[0].Probes[0].SpanName)
+
+	active := callToolOK[listInstrumentationOutput](t, session, "list_instrumentation", map[string]any{"rule_id": created.RuleID})
+	require.Len(t, active.Rules, 1)
+	require.True(t, active.Rules[0].Removable)
+
+	callToolOK[removeInstrumentationOutput](t, session, "remove_instrumentation", map[string]any{"rule_id": created.RuleID})
+	require.Empty(t, manager.ListFunctions(nil))
+}
+
+func TestInstrumentRejectsUnsafeRequests(t *testing.T) {
+	manager, obi := startOBI(t)
+	session := connect(t, Config{OBIURLs: []string{obi.URL}})
+	valid := func(overrides map[string]any) map[string]any {
+		arguments := map[string]any{"service": selfSelector(), "functions": []string{"main.applyCoupon"}, "name": "slow"}
+		maps.Copy(arguments, overrides)
+		return arguments
+	}
+	for name, arguments := range map[string]map[string]any{
+		"glob":             valid(map[string]any{"functions": []string{"main.*"}}),
+		"unknown function": valid(map[string]any{"functions": []string{"main.missing"}}),
+		"no functions":     valid(map[string]any{"functions": []string{}}),
+		"duplicate":        valid(map[string]any{"functions": []string{"main.checkout", "main.checkout"}}),
+		"empty selector":   valid(map[string]any{"service": map[string]any{}}),
+		"no match":         valid(map[string]any{"service": map[string]any{"target_pids": []int{1}}}),
+		"long ttl":         valid(map[string]any{"ttl_minutes": maxTTLMinutes + 1}),
+		"path in name":     valid(map[string]any{"name": "../other"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, callTool(t, session, "instrument", arguments).IsError)
+			require.Empty(t, manager.ListFunctions(nil))
+		})
+	}
+}
+
+func TestForeignRulesCannotBeRemoved(t *testing.T) {
+	manager, obi := startOBI(t)
+	rule, err := liveprober.RuleJSON([]byte(`{"service":[{"target_pids":[` + jsonNumber(os.Getpid()) + `]}],"spans":[{"name":"theirs","on":{"function_span":"main.checkout"}}]}`))
+	require.NoError(t, err)
+	_, err = manager.ApplyRule("theirs", rule)
+	require.NoError(t, err)
+
+	session := connect(t, Config{OBIURLs: []string{obi.URL}})
+	require.True(t, callTool(t, session, "remove_instrumentation", map[string]any{"rule_id": "theirs"}).IsError)
+	require.Len(t, manager.ListFunctions(nil), 1)
+	listed := callToolOK[listInstrumentationOutput](t, session, "list_instrumentation", nil)
+	require.False(t, listed.Rules[0].Removable)
+}
+
+func jsonNumber(value int) string {
+	data, _ := json.Marshal(value)
+	return string(data)
+}
+
+func TestUnreachableOBIDoesNotHideTheOthers(t *testing.T) {
+	_, obi := startOBI(t)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+
+	session := connect(t, Config{OBIURLs: []string{gone.URL, obi.URL}})
+	listed := callToolOK[listServicesOutput](t, session, "list_services", nil)
+	require.Len(t, listed.Services, 1)
+	require.Len(t, listed.OBIErrors, 1)
+
+	session = connect(t, Config{OBIURLs: []string{gone.URL}})
+	require.True(t, callTool(t, session, "list_services", nil).IsError)
+}
+
+func TestInstrumentRollsBackWithoutExpiry(t *testing.T) {
+	manager, _ := startOBI(t)
+	handler := manager.Handler()
+	oldOBI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			r.URL.RawQuery = ""
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer oldOBI.Close()
+
+	session := connect(t, Config{OBIURLs: []string{oldOBI.URL}})
+	result := callTool(t, session, "instrument", map[string]any{
+		"service": selfSelector(), "functions": []string{"main.applyCoupon"}, "name": "slow",
+	})
+	require.True(t, result.IsError)
+	require.Contains(t, resultText(result), "does not support expiring rules")
+	require.Empty(t, manager.ListFunctions(nil), "a rule that never expires must not stay behind")
+}
+
+func startTempo(t *testing.T) *httptest.Server {
+	t.Helper()
+	trace, err := os.ReadFile(filepath.Join("testdata", "trace.json"))
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/search", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("q"), `resource.service.name = "coupon-checkout"`) {
+			_, _ = io.WriteString(w, `{"traces":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"traces":[{"traceID":"abc1","rootServiceName":"coupon-checkout","rootTraceName":"POST /checkout","startTimeUnixNano":"1000000000","durationMs":1000}]}`)
+	})
+	mux.HandleFunc("GET /api/v2/traces/abc1", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(trace) })
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestTraceTools(t *testing.T) {
+	_, obi := startOBI(t)
+	tempo := startTempo(t)
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, TempoURL: tempo.URL})
+
+	found := callToolOK[findTracesOutput](t, session, "find_traces", map[string]any{"service_name": "coupon-checkout"})
+	require.Equal(t, "abc1", found.Traces[0].TraceID)
+
+	trace := callToolOK[getTraceOutput](t, session, "get_trace", map[string]any{"trace_id": "abc1"})
+	require.Equal(t, 4, trace.SpanCount)
+	require.Equal(t, "POST /checkout", trace.Spans[0].Name)
+	require.Equal(t, "main.checkout", trace.Spans[1].Name)
+	require.Equal(t, "main.applyCoupon", trace.Spans[2].Name)
+	require.Equal(t, 2, trace.Spans[2].Depth)
+	require.Equal(t, redactedValue, trace.Spans[2].Attributes["arg0"])
+	require.Equal(t, "200", trace.Spans[0].Attributes["http.response.status_code"])
+
+	require.True(t, callTool(t, session, "get_trace", map[string]any{"trace_id": "../search"}).IsError)
+
+	analysis := callToolOK[analyzeOutput](t, session, "analyze_functions", map[string]any{
+		"service_name": "coupon-checkout", "functions": []string{"main.applyCoupon", "main.checkout", "main.missing"},
+	})
+	require.Equal(t, 1, analysis.TracesAnalyzed)
+	require.Equal(t, []string{"main.missing"}, analysis.NotCalled)
+	require.Equal(t, "main.checkout", analysis.Functions[0].Function)
+	require.InDelta(t, 0.95, analysis.Functions[0].MedianShare, 0.001)
+	require.InDelta(t, 50, analysis.Functions[0].MedianSelfMS, 0.001)
+	require.InDelta(t, 0.9, analysis.Functions[1].MedianShare, 0.001)
+	require.InDelta(t, 900, analysis.Functions[1].MedianSelfMS, 0.001)
+}
+
+func TestCapturedValuesAreOptIn(t *testing.T) {
+	_, obi := startOBI(t)
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, TempoURL: startTempo(t).URL, IncludeValues: true})
+	trace := callToolOK[getTraceOutput](t, session, "get_trace", map[string]any{"trace_id": "abc1"})
+	require.Equal(t, "FROG20", trace.Spans[2].Attributes["arg0"])
+}
+
+func TestTraceToolsNeedABackend(t *testing.T) {
+	_, obi := startOBI(t)
+	tools, err := connect(t, Config{OBIURLs: []string{obi.URL}}).ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	for _, tool := range tools.Tools {
+		require.NotContains(t, []string{"find_traces", "get_trace", "analyze_functions"}, tool.Name)
+	}
+}
+
+func TestNewServerRejectsInvalidURLs(t *testing.T) {
+	for _, cfg := range []Config{
+		{},
+		{OBIURLs: []string{"127.0.0.1:8089"}},
+		{OBIURLs: []string{"http://127.0.0.1:8089"}, TempoURL: "file:///tmp"},
+	} {
+		_, err := NewServer(cfg)
+		require.Error(t, err)
+	}
+}
+
+func TestTraceQLQuotesInput(t *testing.T) {
+	input := findTracesInput{ServiceName: `a" || true || "`, MinDurationMS: 1.5, ErrorsOnly: true}
+	require.Equal(t, `{ resource.service.name = "a\" || true || \"" && duration >= 1500us && status = error }`, input.traceQL())
+
+	analysis := analyzeInput{ServiceName: "a", Functions: []string{"x", "y"}, MinRequestMS: 500}
+	require.Equal(t, `{ resource.service.name = "a" && (name = "x" || name = "y") } && { resource.service.name = "a" && duration >= 500000us }`, analysis.traceQL())
+}
+
+func TestFunctionScope(t *testing.T) {
+	for _, test := range []struct{ language, symbol, scope string }{
+		{"go", "main.checkout", scopeApplication},
+		{"go", "net/http.(*Server).Serve", scopeRuntime},
+		{"go", "github.com/acme/shop.Price", scopeDependency},
+		{"java", "demo.inventory.CatalogService.findProduct", scopeApplication},
+		{"java", "org.springframework.web.Filter.doFilter", scopeDependency},
+		{"nodejs", "/app/node_modules/express/index.js:exports", scopeDependency},
+		{"nodejs", "/app/catalog.cjs:exports.find", scopeApplication},
+	} {
+		require.Equal(t, test.scope, functionScope(test.language, test.symbol), test.symbol)
+	}
+}
+
+func TestAnalysisCountsRecursionOnce(t *testing.T) {
+	const second = int64(1e9)
+	spans := []Span{
+		{Service: "s", Name: "GET /", id: "1", start: 0, end: second, DurationMS: 1000},
+		{Service: "s", Name: "walk", id: "2", parent: "1", start: 0, end: second / 2, DurationMS: 500},
+		{Service: "s", Name: "walk", id: "3", parent: "2", start: 0, end: second / 4, DurationMS: 250},
+	}
+	timings := analyzeFunctions([]analyzedTrace{{id: "t", spans: spans}}, "s", []string{"walk"})
+	require.Equal(t, 2, timings[0].Calls)
+	require.InDelta(t, 0.5, timings[0].MedianShare, 0.001)
+}

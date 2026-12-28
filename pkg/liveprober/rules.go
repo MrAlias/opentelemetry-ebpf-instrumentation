@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gobwas/glob"
 
@@ -45,6 +46,7 @@ type ruleSnapshot struct {
 	Editable   bool
 	Definition config.DynamicInstrumentationRule
 	Results    []ProbeResult
+	Actions    []ActionResult
 }
 
 type dynamicKey struct {
@@ -62,6 +64,8 @@ type ruleState struct {
 	matched    []int
 	definition config.DynamicInstrumentationRule
 	results    []ProbeResult
+	actions    []ActionResult
+	appliedAt  time.Time
 }
 
 func (m *Manager) Configure(cfg config.DynamicInstrumentationConfig, symbols SymbolResolver, metrics imetrics.Reporter) {
@@ -70,6 +74,7 @@ func (m *Manager) Configure(cfg config.DynamicInstrumentationConfig, symbols Sym
 	m.symbols = symbols
 	m.maxProbes = cfg.MaxProbes
 	m.requestTimeout = cfg.RequestTimeout
+	m.allowActions = cfg.AllowActions
 	if metrics != nil {
 		m.metrics = metrics
 	}
@@ -151,7 +156,10 @@ func (m *Manager) ApplyRule(id string, rule config.DynamicInstrumentationRule) (
 	if m.closed {
 		return nil, errors.New("dynamic instrumentation is shutting down")
 	}
-	m.rules["api/"+id] = ruleState{definition: rule}
+	if len(rule.Actions) > 0 && !m.allowActions {
+		return nil, ErrActionsDisabled
+	}
+	m.rules["api/"+id] = ruleState{definition: rule, appliedAt: m.now()}
 	m.restoreRuleLocked(rule)
 	err := m.reconcileLocked()
 	m.notifyLocked()
@@ -186,14 +194,20 @@ func (m *Manager) SetConfigRules(rules []config.DynamicInstrumentationRule) erro
 	if m.closed {
 		return errors.New("dynamic instrumentation is shutting down")
 	}
-	for id := range m.rules {
+	var previous []ruleState
+	for id, state := range m.rules {
 		if len(id) >= 7 && id[:7] == "config/" {
+			previous = append(previous, state)
 			delete(m.rules, id)
 		}
 	}
 	for i, rule := range rules {
+		if len(rule.Actions) > 0 && !m.allowActions {
+			slog.Warn("ignoring dynamic actions", "rule", i, "error", ErrActionsDisabled)
+			rule.Actions = nil
+		}
 		m.restoreRuleLocked(rule)
-		m.rules[fmt.Sprintf("config/%d", i)] = ruleState{definition: rule}
+		m.rules[fmt.Sprintf("config/%d", i)] = ruleState{definition: rule, appliedAt: m.appliedAtLocked(rule, previous)}
 	}
 	err := m.reconcileLocked()
 	m.notifyLocked()
@@ -231,6 +245,7 @@ func (m *Manager) listRules() []ruleSnapshot {
 			Editable:   origin == "api",
 			Definition: state.definition,
 			Results:    slices.Clone(state.results),
+			Actions:    m.actionResultsLocked(state.actions),
 		})
 	}
 	return rules
@@ -251,6 +266,12 @@ func (m *Manager) RefreshMatches() {
 	defer m.mu.Unlock()
 	if m.closed {
 		return
+	}
+	if m.actionExpiredLocked() {
+		if err := m.reconcileLocked(); err != nil {
+			slog.Warn("reconciling dynamic instrumentation", "error", err)
+		}
+		m.notifyLocked()
 	}
 	symbolsChanged := false
 	for _, target := range m.targets {
@@ -289,7 +310,7 @@ func (m *Manager) matchingPIDsLocked(criteria services.GlobDefinitionCriteria) [
 
 func (m *Manager) reconcileLocked() error {
 	desired := map[dynamicKey]config.CustomSpanSpec{}
-	var joined error
+	joined := m.reconcileActionsLocked()
 	for _, id := range m.ruleIDsLocked() {
 		rule := m.rules[id]
 		previousResults := rule.results
@@ -356,7 +377,7 @@ func (m *Manager) reconcileLocked() error {
 					desired[key] = concrete
 					current := m.dynamic[key]
 					if current == nil || !reflect.DeepEqual(current.span, concrete) {
-						if current == nil && len(m.dynamic) >= m.maxProbes {
+						if current == nil && len(m.dynamic)+len(m.actions) >= m.maxProbes {
 							result.Status = "error"
 							result.Error = "dynamic probe limit reached"
 						} else {
@@ -393,7 +414,7 @@ func (m *Manager) reconcileLocked() error {
 				}
 			}
 		}
-		if len(rule.results) == 0 {
+		if len(rule.results) == 0 && len(rule.definition.Spans) > 0 {
 			rule.results = []ProbeResult{{Status: "pending", Error: "no matching process discovered"}}
 		}
 		if strings.HasPrefix(id, "config/") {

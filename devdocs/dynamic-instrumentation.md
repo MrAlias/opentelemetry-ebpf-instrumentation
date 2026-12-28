@@ -141,6 +141,88 @@ The earlier prober API remains available at `/v1/probes`: PUT accepts `generatio
 legacy probes and DELETE removes one by ID. These are entry-only marker spans;
 the named-function API above resolves addresses and return sites inside OBI.
 
+## Actions
+
+An action changes how a Go function executes, to contain a failure while a fix
+rolls out. It can skip the function or replace its arguments, optionally only for
+calls whose arguments match. The process is not restarted or patched on disk, and
+removing the action restores the original behavior on the next call.
+
+Actions are disabled by default. Set `dynamic_instrumentation.allow_actions: true`
+at startup to accept them. The API has no authentication, so anyone who can reach
+`listen_address` can then change instrumented services: bind it to loopback or
+restrict access to it.
+
+This rule stops running a slow coupon lookup and charges the undiscounted subtotal:
+
+```sh
+curl -X PUT http://127.0.0.1:8089/v1/dynamic-instrumentation/rules/bypass-coupon \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "service": [{"open_ports": "18080"}],
+    "actions": [{
+      "name": "bypass-coupon",
+      "function": "main.applyCoupon",
+      "when": [{"arg": "arg0", "op": "equals", "value": "FROG20"}],
+      "skip": {"returns": ["arg1"]},
+      "ttl": "30m",
+      "dry_run": true
+    }]
+  }'
+```
+
+Apply it with `dry_run` first, compare `matched` with `calls` in the actions
+endpoint, then apply it again without `dry_run`.
+
+| Field | Meaning |
+| --- | --- |
+| `function` | Exact symbol. Globs are not expanded. |
+| `when` | Up to four conditions that must all hold: `equals`, `not_equals`, `greater_than`, or `less_than`. Strings support the first two and are limited to 64 bytes. |
+| `skip.returns` | Returns to the caller without running the function. Needs one value for each result: a boolean or integer, the name of an argument to pass through, or `zero`. |
+| `set_args` | Runs the function with replaced arguments, using the same values. For example `{"arg0": "100"}` lowers a limit. |
+| `dry_run` | Counts matching calls without changing them. |
+| `ttl` | Time until the action stops, `1h` by default. Applying the rule again restarts it. |
+
+Exactly one of `skip` and `set_args` is required. Arguments use the names of
+function spans, so a value captured as `arg0` in a span is `arg0` in an action. A
+rule can contain both `spans` and `actions`. A span on a skipped function is still
+exported, with a duration near zero, and can report the replaced values.
+
+`GET /v1/dynamic-instrumentation/actions` lists attached actions with their
+expiry and counters. It accepts the same `service` filter as the probes endpoint.
+The counters are probe hits: Go enters a function again after growing its stack or
+preempting it, so they can slightly exceed the number of logical calls.
+Delete the rule to remove its actions; `DELETE .../probes` does not affect them.
+
+Actions stop when the rule is deleted, when `ttl` passes, and when OBI exits,
+including after a crash. The BPF program checks the expiry too, so it holds even if
+OBI hangs. OBI logs each action it attaches or removes.
+
+OBI refuses an action when it cannot prove which registers to write:
+
+- the signature is unknown, which includes plain functions in stripped executables;
+- the compiler inlined the function into callers, because those calls would bypass
+  the action;
+- a value is a struct, an array, or is passed on the stack;
+- the function is generic, or belongs to the runtime, `sync`, `syscall`, or an
+  internal package.
+
+Nonempty strings, pointers, slices, and errors cannot be constructed. `zero`
+returns nil for them, so a skipped function can report success but cannot return
+an error. Check that callers handle the value: a nil pointer with a nil error often
+panics. Skipping also omits side effects such as releasing a lock. An argument
+whose memory cannot be read does not match, and the call runs unchanged.
+
+Changing registers requires Linux 6.18 or newer. Some vendor kernels disable it.
+Dry runs do not change registers and work on the kernels that support dynamic spans.
+Java and Node.js methods do not support actions.
+
+To run the live tests on a supported kernel:
+
+```sh
+sudo go test -tags privileged_tests -run '^TestLiveAction' ./pkg/ebpf
+```
+
 ## Reload and limits
 
 When OBI is started with a configuration file, it polls that path and reconciles

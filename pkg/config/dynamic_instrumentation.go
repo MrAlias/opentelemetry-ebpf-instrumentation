@@ -15,21 +15,24 @@ import (
 )
 
 type DynamicInstrumentationConfig struct {
-	Enabled              bool                         `yaml:"enabled" env:"OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ENABLED"`
-	ListenAddress        string                       `yaml:"listen_address" env:"OTEL_EBPF_DYNAMIC_INSTRUMENTATION_LISTEN_ADDRESS"`
-	TTL                  time.Duration                `yaml:"ttl"`
-	WatchInterval        time.Duration                `yaml:"watch_interval"`
-	RequestTimeout       time.Duration                `yaml:"request_timeout"`
-	SymbolCacheEntries   int                          `yaml:"symbol_cache_entries"`
-	SymbolCacheBytes     int64                        `yaml:"symbol_cache_bytes"`
-	MaxCachedBinaryBytes int64                        `yaml:"max_cached_binary_bytes"`
-	MaxProbes            int                          `yaml:"max_probes"`
-	Rules                []DynamicInstrumentationRule `yaml:"rules"`
+	Enabled              bool          `yaml:"enabled" env:"OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ENABLED"`
+	ListenAddress        string        `yaml:"listen_address" env:"OTEL_EBPF_DYNAMIC_INSTRUMENTATION_LISTEN_ADDRESS"`
+	TTL                  time.Duration `yaml:"ttl"`
+	WatchInterval        time.Duration `yaml:"watch_interval"`
+	RequestTimeout       time.Duration `yaml:"request_timeout"`
+	SymbolCacheEntries   int           `yaml:"symbol_cache_entries"`
+	SymbolCacheBytes     int64         `yaml:"symbol_cache_bytes"`
+	MaxCachedBinaryBytes int64         `yaml:"max_cached_binary_bytes"`
+	MaxProbes            int           `yaml:"max_probes"`
+	// AllowActions permits rules to change how instrumented processes execute.
+	AllowActions bool                         `yaml:"allow_actions" env:"OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ALLOW_ACTIONS"`
+	Rules        []DynamicInstrumentationRule `yaml:"rules"`
 }
 
 type DynamicInstrumentationRule struct {
 	Service services.GlobDefinitionCriteria `yaml:"service"`
 	Spans   []CustomSpanSpec                `yaml:"spans"`
+	Actions []DynamicActionSpec             `yaml:"actions,omitempty"`
 }
 
 func (c *DynamicInstrumentationConfig) IsEnabled() bool {
@@ -56,6 +59,9 @@ func (c *DynamicInstrumentationConfig) Validate() error {
 		if err := c.Rules[i].Validate(); err != nil {
 			return fmt.Errorf("dynamic_instrumentation.rules[%d]: %w", i, err)
 		}
+		if len(c.Rules[i].Actions) > 0 && !c.AllowActions {
+			return fmt.Errorf("dynamic_instrumentation.rules[%d]: actions require allow_actions: true", i)
+		}
 	}
 	return nil
 }
@@ -67,8 +73,13 @@ func (r *DynamicInstrumentationRule) Validate() error {
 	if err := r.Service.Validate(); err != nil {
 		return err
 	}
-	if len(r.Spans) == 0 {
-		return errors.New("spans must not be empty")
+	if len(r.Spans) == 0 && len(r.Actions) == 0 {
+		return errors.New("spans and actions must not both be empty")
+	}
+	for i := range r.Actions {
+		if err := r.Actions[i].Validate(); err != nil {
+			return fmt.Errorf("actions[%d]: %w", i, err)
+		}
 	}
 	c := CustomSpanConfig{TTL: CustomSpanDefaultTTL, Spans: r.Spans}
 	if err := c.Validate(); err != nil {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
@@ -50,15 +51,22 @@ func ruleResponse(rule ruleSnapshot) (map[string]any, error) {
 	if err := yaml.Unmarshal(data, &definition); err != nil {
 		return nil, err
 	}
+	// Compacting would hide meaningful empty values, such as an argument set to "".
+	actions := definition["actions"]
 	definition = compactMap(definition)
-	return map[string]any{
+	response := map[string]any{
 		"id":       rule.ID,
 		"origin":   rule.Origin,
 		"editable": rule.Editable,
 		"service":  definition["service"],
 		"spans":    definition["spans"],
-		"probes":   rule.Results,
-	}, nil
+		"probes":   nonNil(rule.Results),
+	}
+	if len(rule.Definition.Actions) > 0 {
+		response["actions"] = actions
+		response["action_results"] = rule.Actions
+	}
+	return response, nil
 }
 
 func compactMap(input map[string]any) map[string]any {
@@ -122,20 +130,24 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 			id = hex.EncodeToString(sum[:16])
 		}
 		if _, err := m.ApplyRule(id, rule); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, err)
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ErrActionsDisabled) {
+				status = http.StatusForbidden
+			}
+			writeError(w, status, err)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), m.requestTimeout)
 		defer cancel()
 		var results []ProbeResult
+		var actions []ActionResult
+		var statuses []string
 		for {
 			var updated <-chan struct{}
 			results, updated = m.RuleResults(id)
-			pending := false
-			for _, result := range results {
-				pending = pending || result.Status == "pending"
-			}
-			if !pending {
+			actions = m.ruleActions(id)
+			statuses = resultStatuses(results, actions)
+			if !slices.Contains(statuses, "pending") {
 				break
 			}
 			select {
@@ -146,16 +158,17 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 			break
 		}
 		status := http.StatusOK
-		for _, result := range results {
-			if result.Status == "pending" {
-				status = http.StatusAccepted
-				break
-			}
-			if result.Status == "error" {
-				status = http.StatusMultiStatus
-			}
+		switch {
+		case slices.Contains(statuses, "pending"):
+			status = http.StatusAccepted
+		case slices.Contains(statuses, "error"):
+			status = http.StatusMultiStatus
 		}
-		writeJSON(w, status, map[string]any{"id": id, "probes": results})
+		response := map[string]any{"id": id, "probes": nonNil(results)}
+		if len(rule.Actions) > 0 {
+			response["actions"] = actions
+		}
+		writeJSON(w, status, response)
 	}
 	mux.HandleFunc("POST /v1/dynamic-instrumentation/probes", apply)
 	mux.HandleFunc("PUT /v1/dynamic-instrumentation/rules/{id}", apply)
@@ -186,6 +199,14 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"probes": m.ListFunctions(criteria)})
+	})
+	mux.HandleFunc("GET /v1/dynamic-instrumentation/actions", func(w http.ResponseWriter, r *http.Request) {
+		criteria, err := queryServiceCriteria(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"actions": m.ListActions(criteria)})
 	})
 	mux.HandleFunc("GET /v1/dynamic-instrumentation/symbols", func(w http.ResponseWriter, r *http.Request) {
 		criteria, err := queryServiceCriteria(r)
@@ -223,6 +244,25 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// nonNil encodes the absence of probes as an empty JSON array.
+func nonNil(results []ProbeResult) []ProbeResult {
+	if results == nil {
+		return []ProbeResult{}
+	}
+	return results
+}
+
+func resultStatuses(probes []ProbeResult, actions []ActionResult) []string {
+	statuses := make([]string, 0, len(probes)+len(actions))
+	for _, probe := range probes {
+		statuses = append(statuses, probe.Status)
+	}
+	for _, action := range actions {
+		statuses = append(statuses, action.Status)
+	}
+	return statuses
 }
 
 func queryServiceCriteria(r *http.Request) (services.GlobDefinitionCriteria, error) {

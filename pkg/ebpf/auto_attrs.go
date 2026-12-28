@@ -61,30 +61,9 @@ func BuildFunctionAutoSpec(ef *elf.File, span *config.CustomSpanSpec, cookie uin
 	if err != nil {
 		return CompiledCustomSpanSpec{}, nil, err
 	}
-	recvName, methodName, ok := parseGoMethodSymbol(span.FunctionSymbol())
-	if !ok {
-		return CompiledCustomSpanSpec{}, nil, fmt.Errorf("%w: symbol %q is not a recognized Go method form (pkg.(*T).Method)",
-			ErrAutoAttrsUnsupported, span.FunctionSymbol())
-	}
-	w, err := gometa.Open(ef)
+	ft, err := runtimeMethodSignature(ef, span.FunctionSymbol())
 	if err != nil {
-		return CompiledCustomSpanSpec{}, nil, fmt.Errorf("%w: gometa open: %w", ErrAutoAttrsUnsupported, err)
-	}
-	recvT := w.TypeByName(recvName)
-	if recvT == nil {
-		return CompiledCustomSpanSpec{}, nil, fmt.Errorf("%w: receiver type %q not in .typelink",
-			ErrAutoAttrsUnsupported, recvName)
-	}
-	var ft *gometa.FuncType
-	for _, m := range recvT.Methods() {
-		if m.Name == methodName && m.FuncType != nil {
-			ft = m.FuncType
-			break
-		}
-	}
-	if ft == nil {
-		return CompiledCustomSpanSpec{}, nil, fmt.Errorf("%w: method %s.%s funcType not retained by linker",
-			ErrAutoAttrsUnsupported, recvName, methodName)
+		return CompiledCustomSpanSpec{}, nil, err
 	}
 	recipes, err := gometa.BuildArgRecipe(ft, true, a)
 	if err != nil {
@@ -110,6 +89,36 @@ func BuildFunctionAutoSpec(ef *elf.File, span *config.CustomSpanSpec, cookie uin
 		}
 	}
 	return compiled, slots, nil
+}
+
+// runtimeMethodSignature excludes the receiver from the returned parameters.
+func runtimeMethodSignature(ef *elf.File, function string) (*gometa.FuncType, error) {
+	recvName, methodName, ok := parseGoMethodSymbol(function)
+	if !ok {
+		return nil, fmt.Errorf("%w: symbol %q is not a recognized Go method form (pkg.(*T).Method)",
+			ErrAutoAttrsUnsupported, function)
+	}
+	w, err := gometa.Open(ef)
+	if err != nil {
+		return nil, fmt.Errorf("%w: gometa open: %w", ErrAutoAttrsUnsupported, err)
+	}
+	recvT := w.TypeByName(recvName)
+	if recvT == nil {
+		return nil, fmt.Errorf("%w: receiver type %q not in .typelink",
+			ErrAutoAttrsUnsupported, recvName)
+	}
+	var ft *gometa.FuncType
+	for _, m := range recvT.Methods() {
+		if m.Name == methodName && m.FuncType != nil {
+			ft = m.FuncType
+			break
+		}
+	}
+	if ft == nil {
+		return nil, fmt.Errorf("%w: method %s.%s funcType not retained by linker",
+			ErrAutoAttrsUnsupported, recvName, methodName)
+	}
+	return ft, nil
 }
 
 // compileRecipes turns gometa recipes into BPF spec entries + slot table.

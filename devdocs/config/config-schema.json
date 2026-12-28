@@ -719,8 +719,91 @@
       },
       "type": "object"
     },
+    "DynamicActionCondition": {
+      "properties": {
+        "arg": {
+          "type": "string"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "equals",
+            "greater_than",
+            "less_than",
+            "not_equals"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "DynamicActionSkip": {
+      "properties": {
+        "returns": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Has one entry for each result of the function: a constant, the name of an argument to return unchanged, or \"zero\"."
+        }
+      },
+      "type": "object"
+    },
+    "DynamicActionSpec": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean",
+          "description": "Counts the calls that would be changed without changing them."
+        },
+        "function": {
+          "type": "string",
+          "description": "Is an exact symbol name. Globs are rejected because every matched function would change behavior."
+        },
+        "name": {
+          "type": "string"
+        },
+        "set_args": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Replaces arguments before the function runs."
+        },
+        "skip": {
+          "$ref": "#/$defs/DynamicActionSkip",
+          "description": "Returns to the caller without running the function."
+        },
+        "ttl": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m)$",
+          "description": "Is how long the action stays active after the rule is applied.",
+          "examples": [
+            "30s",
+            "5m",
+            "1ms"
+          ]
+        },
+        "when": {
+          "items": {
+            "$ref": "#/$defs/DynamicActionCondition"
+          },
+          "type": "array",
+          "description": "Restricts the action to calls whose arguments satisfy every condition."
+        }
+      },
+      "type": "object",
+      "description": "DynamicActionSpec changes how one Go function of a running process executes. Arguments are named arg0, arg1, ... like the attributes of a function span."
+    },
     "DynamicInstrumentationConfig": {
       "properties": {
+        "allow_actions": {
+          "type": "boolean",
+          "description": "Permits rules to change how instrumented processes execute.",
+          "default": false,
+          "x-env-var": "OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ALLOW_ACTIONS"
+        },
         "enabled": {
           "type": "boolean",
           "default": false,
@@ -787,6 +870,12 @@
     },
     "DynamicInstrumentationRule": {
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/DynamicActionSpec"
+          },
+          "type": "array"
+        },
         "service": {
           "$ref": "#/$defs/GlobDefinitionCriteria"
         },

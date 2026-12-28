@@ -8,6 +8,7 @@ package bpf // import "go.opentelemetry.io/obi/bpf"
 import (
 	_ "go.opentelemetry.io/obi/bpf/bpfcore"
 	_ "go.opentelemetry.io/obi/bpf/common"
+	_ "go.opentelemetry.io/obi/bpf/dynaction"
 	_ "go.opentelemetry.io/obi/bpf/generictracer"
 	_ "go.opentelemetry.io/obi/bpf/gotracer"
 	_ "go.opentelemetry.io/obi/bpf/gpuevent"

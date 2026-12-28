@@ -115,6 +115,23 @@ func TestActionRemovedWithRuleAndProcess(t *testing.T) {
 	require.True(t, tracer.attached[1].closed)
 }
 
+func TestActionExpiresNoLaterThanItsRule(t *testing.T) {
+	m, tracer, now := actionManager(t)
+	rule, err := RuleJSON([]byte(actionRule))
+	require.NoError(t, err)
+	_, err = m.ApplyRuleWithTTL("mitigate", rule, time.Minute)
+	require.NoError(t, err)
+	require.True(t, m.ListActions(nil)[0].ExpiresAt.Equal(m.ruleExpiry("mitigate")))
+
+	_, err = m.ApplyRuleWithTTL("mitigate", rule, time.Hour)
+	require.NoError(t, err)
+	require.True(t, m.ListActions(nil)[0].ExpiresAt.Equal(now.Add(10*time.Minute)))
+
+	m.expireRule("api/mitigate", m.rules["api/mitigate"].lease)
+	require.Empty(t, m.ListActions(nil))
+	require.True(t, tracer.attached[1].closed)
+}
+
 func TestActionConflictKeepsFirstRule(t *testing.T) {
 	m, tracer, _ := actionManager(t)
 	require.Equal(t, http.StatusOK, putRule(m, "a", actionRule).Code)

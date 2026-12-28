@@ -64,7 +64,7 @@ func (m *Manager) reconcileActionsLocked() error {
 		for _, pid := range pids {
 			for i := range rule.definition.Actions {
 				action := &rule.definition.Actions[i]
-				rule.actions = append(rule.actions, m.applyActionLocked(id, pid, action, rule.appliedAt, desired))
+				rule.actions = append(rule.actions, m.applyActionLocked(id, pid, action, rule.actionExpiry(action), desired))
 			}
 		}
 		if len(pids) == 0 {
@@ -83,8 +83,17 @@ func (m *Manager) reconcileActionsLocked() error {
 	return joined
 }
 
-func (m *Manager) applyActionLocked(rule string, pid int, action *config.DynamicActionSpec, appliedAt time.Time, desired map[dynamicKey]bool) ActionResult {
-	expires := appliedAt.Add(action.EffectiveTTL())
+// actionExpiry is never later than the expiry of the rule, so the deadline that the
+// kernel enforces covers both.
+func (r *ruleState) actionExpiry(action *config.DynamicActionSpec) time.Time {
+	expires := r.appliedAt.Add(action.EffectiveTTL())
+	if r.lease != nil && r.lease.expiresAt.Before(expires) {
+		return r.lease.expiresAt
+	}
+	return expires
+}
+
+func (m *Manager) applyActionLocked(rule string, pid int, action *config.DynamicActionSpec, expires time.Time, desired map[dynamicKey]bool) ActionResult {
 	result := m.actionResultLocked(rule, pid, action)
 	result.ExpiresAt = expires
 	fail := func(err error) ActionResult {

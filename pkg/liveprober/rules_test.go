@@ -166,6 +166,50 @@ func TestDynamicHTTPListsRuleDefinitionsAndOwnership(t *testing.T) {
 	}`, response.Body.String())
 }
 
+func TestRuleTTLRemovesProbes(t *testing.T) {
+	m, tracer := dynamicManager(t)
+	_, err := m.ApplyRuleWithTTL("leased", ruleFor(t, "main.one"), 20*time.Millisecond)
+	require.NoError(t, err)
+	_, err = m.ApplyRule("kept", ruleFor(t, "main.two"))
+	require.NoError(t, err)
+	require.False(t, m.ruleExpiry("leased").IsZero())
+	require.Eventually(t, func() bool { return len(m.ListFunctions(nil)) == 1 }, time.Second, 5*time.Millisecond)
+	require.Equal(t, "main.two", m.ListFunctions(nil)[0].Function)
+	require.True(t, tracer.links[0].closed)
+	require.Len(t, m.listRules(), 1)
+}
+
+func TestReplacingRuleReplacesItsTTL(t *testing.T) {
+	m, _ := dynamicManager(t)
+	_, err := m.ApplyRuleWithTTL("rule", ruleFor(t, "main.one"), time.Hour)
+	require.NoError(t, err)
+	stale := m.rules["api/rule"].lease
+	_, err = m.ApplyRule("rule", ruleFor(t, "main.one"))
+	require.NoError(t, err)
+	m.expireRule("api/rule", stale)
+	require.Len(t, m.ListFunctions(nil), 1, "a superseded lease must not remove the current rule")
+	require.True(t, m.ruleExpiry("rule").IsZero())
+}
+
+func TestRuleTTLOverHTTP(t *testing.T) {
+	m, _ := dynamicManager(t)
+	put := func(query string) *httptest.ResponseRecorder {
+		body := `{"service":[{"target_pids":[123]}],"spans":[{"name":"custom","on":{"function_span":"main.one"}}]}`
+		request := httptest.NewRequest(http.MethodPut, "/v1/dynamic-instrumentation/rules/leased"+query, strings.NewReader(body))
+		response := httptest.NewRecorder()
+		m.Handler().ServeHTTP(response, request)
+		return response
+	}
+	for _, query := range []string{"?ttl=nope", "?ttl=0s", "?ttl=-1m"} {
+		require.Equal(t, http.StatusBadRequest, put(query).Code, query)
+	}
+	require.Empty(t, m.ListFunctions(nil))
+	response := put("?ttl=5m")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"expires_at"`)
+	require.NotContains(t, put("").Body.String(), `"expires_at"`)
+}
+
 func TestWatchConfigAtomicReplaceAndInvalidFile(t *testing.T) {
 	m, _ := dynamicManager(t)
 	cfg := config.DefaultDynamicInstrumentationConfig()

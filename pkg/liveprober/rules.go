@@ -47,6 +47,7 @@ type ruleSnapshot struct {
 	Definition config.DynamicInstrumentationRule
 	Results    []ProbeResult
 	Actions    []ActionResult
+	ExpiresAt  time.Time
 }
 
 type dynamicKey struct {
@@ -66,6 +67,20 @@ type ruleState struct {
 	results    []ProbeResult
 	actions    []ActionResult
 	appliedAt  time.Time
+	lease      *ruleLease
+}
+
+// ruleLease is compared by identity so a timer that already fired cannot remove
+// the rule that replaced its own.
+type ruleLease struct {
+	expiresAt time.Time
+	timer     *time.Timer
+}
+
+func (l *ruleLease) stop() {
+	if l != nil {
+		l.timer.Stop()
+	}
 }
 
 func (m *Manager) Configure(cfg config.DynamicInstrumentationConfig, symbols SymbolResolver, metrics imetrics.Reporter) {
@@ -148,6 +163,11 @@ func (m *Manager) SetService(pid int, service svc.Attrs) {
 }
 
 func (m *Manager) ApplyRule(id string, rule config.DynamicInstrumentationRule) ([]ProbeResult, error) {
+	return m.ApplyRuleWithTTL(id, rule, 0)
+}
+
+// ApplyRuleWithTTL removes the rule after ttl. A zero ttl keeps it until it is deleted.
+func (m *Manager) ApplyRuleWithTTL(id string, rule config.DynamicInstrumentationRule, ttl time.Duration) ([]ProbeResult, error) {
 	if err := rule.Validate(); err != nil {
 		return nil, err
 	}
@@ -159,11 +179,35 @@ func (m *Manager) ApplyRule(id string, rule config.DynamicInstrumentationRule) (
 	if len(rule.Actions) > 0 && !m.allowActions {
 		return nil, ErrActionsDisabled
 	}
-	m.rules["api/"+id] = ruleState{definition: rule, appliedAt: m.now()}
+	key := "api/" + id
+	m.rules[key].lease.stop()
+	m.rules[key] = ruleState{definition: rule, appliedAt: m.now(), lease: m.newLeaseLocked(key, ttl)}
 	m.restoreRuleLocked(rule)
 	err := m.reconcileLocked()
 	m.notifyLocked()
-	return slices.Clone(m.rules["api/"+id].results), err
+	return slices.Clone(m.rules[key].results), err
+}
+
+func (m *Manager) newLeaseLocked(key string, ttl time.Duration) *ruleLease {
+	if ttl <= 0 {
+		return nil
+	}
+	lease := &ruleLease{expiresAt: time.Now().Add(ttl)}
+	lease.timer = time.AfterFunc(ttl, func() { m.expireRule(key, lease) })
+	return lease
+}
+
+func (m *Manager) expireRule(key string, lease *ruleLease) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.rules[key].lease != lease {
+		return
+	}
+	delete(m.rules, key)
+	if err := m.reconcileLocked(); err != nil {
+		slog.Warn("removing expired dynamic instrumentation rule", "rule", key, "error", err)
+	}
+	m.notifyLocked()
 }
 
 func (m *Manager) restoreRuleLocked(rule config.DynamicInstrumentationRule) {
@@ -217,7 +261,9 @@ func (m *Manager) SetConfigRules(rules []config.DynamicInstrumentationRule) erro
 func (m *Manager) DeleteRule(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.rules, "api/"+id)
+	key := "api/" + id
+	m.rules[key].lease.stop()
+	delete(m.rules, key)
 	err := m.reconcileLocked()
 	m.notifyLocked()
 	return err
@@ -227,6 +273,15 @@ func (m *Manager) RuleResults(id string) ([]ProbeResult, <-chan struct{}) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.rules["api/"+id].results), m.updated
+}
+
+func (m *Manager) ruleExpiry(id string) time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if lease := m.rules["api/"+id].lease; lease != nil {
+		return lease.expiresAt
+	}
+	return time.Time{}
 }
 
 func (m *Manager) listRules() []ruleSnapshot {
@@ -239,14 +294,18 @@ func (m *Manager) listRules() []ruleSnapshot {
 			id = key
 		}
 		state := m.rules[key]
-		rules = append(rules, ruleSnapshot{
+		snapshot := ruleSnapshot{
 			ID:         id,
 			Origin:     origin,
 			Editable:   origin == "api",
 			Definition: state.definition,
 			Results:    slices.Clone(state.results),
 			Actions:    m.actionResultsLocked(state.actions),
-		})
+		}
+		if state.lease != nil {
+			snapshot.ExpiresAt = state.lease.expiresAt
+		}
+		rules = append(rules, snapshot)
 	}
 	return rules
 }

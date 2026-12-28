@@ -157,3 +157,27 @@ func TestSymbolsCanceledRequestSkipsResolution(t *testing.T) {
 	require.Empty(t, results[0].Symbols)
 	require.Equal(t, context.Canceled.Error(), results[0].Error)
 }
+
+func TestListProcessesOverHTTP(t *testing.T) {
+	m, _ := dynamicManager(t)
+	m.SetService(123, svc.Attrs{UID: svc.UID{Name: "checkout", Namespace: "demo"}, SDKLanguage: svc.InstrumentableGolang})
+	m.ObserveProcess(124, func(services.GlobDefinitionCriteria) bool { return false })
+	list := func(query string) []ProcessInfo {
+		request := httptest.NewRequest(http.MethodGet, "/v1/dynamic-instrumentation/processes"+query, nil)
+		response := httptest.NewRecorder()
+		m.Handler().ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var body struct {
+			Processes []ProcessInfo `json:"processes"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+		return body.Processes
+	}
+	processes := list("")
+	require.Len(t, processes, 2)
+	require.Equal(t, "checkout", processes[0].ServiceName)
+	require.Equal(t, "go", processes[0].Language)
+	require.True(t, processes[0].Ready)
+	require.False(t, processes[1].Ready)
+	require.Len(t, list("?service="+url.QueryEscape(`[{"target_pids":[123]}]`)), 1)
+}

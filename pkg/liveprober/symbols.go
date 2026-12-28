@@ -6,6 +6,9 @@ package liveprober // import "go.opentelemetry.io/obi/pkg/liveprober"
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"slices"
 
 	"go.opentelemetry.io/obi/pkg/appolly/app"
 	"go.opentelemetry.io/obi/pkg/appolly/services"
@@ -18,6 +21,16 @@ type ProcessSymbols struct {
 	Language         string   `json:"language,omitempty"`
 	Symbols          []string `json:"symbols"`
 	Error            string   `json:"error,omitempty"`
+}
+
+type ProcessInfo struct {
+	PID              int    `json:"pid"`
+	Executable       string `json:"executable,omitempty"`
+	ServiceName      string `json:"service_name"`
+	ServiceNamespace string `json:"service_namespace"`
+	Language         string `json:"language,omitempty"`
+	// Ready reports whether probes can attach now instead of staying pending.
+	Ready bool `json:"ready"`
 }
 
 type symbolQuery struct {
@@ -99,4 +112,32 @@ func (m *Manager) ListSymbols(ctx context.Context, criteria services.GlobDefinit
 		results = append(results, m.resolveSymbols(ctx, query))
 	}
 	return results
+}
+
+// ListProcesses returns every discovered process when criteria is empty.
+func (m *Manager) ListProcesses(criteria services.GlobDefinitionCriteria) []ProcessInfo {
+	processes := m.processSnapshot(criteria)
+	for i := range processes {
+		processes[i].Executable, _ = os.Readlink(fmt.Sprintf("/proc/%d/exe", processes[i].PID))
+	}
+	return processes
+}
+
+func (m *Manager) processSnapshot(criteria services.GlobDefinitionCriteria) []ProcessInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	processes := make([]ProcessInfo, 0, len(m.matches))
+	for pid, match := range m.matches {
+		if len(criteria) != 0 && !match(criteria) {
+			continue
+		}
+		service := m.services[pid]
+		_, ready := m.targets[pid]
+		processes = append(processes, ProcessInfo{
+			PID: pid, ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace,
+			Language: service.language, Ready: ready,
+		})
+	}
+	slices.SortFunc(processes, func(a, b ProcessInfo) int { return a.PID - b.PID })
+	return processes
 }

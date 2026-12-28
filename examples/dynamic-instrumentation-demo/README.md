@@ -168,6 +168,23 @@ The skill requires telemetry evidence before source inspection, uses a uniquely
 named temporary rule, patches only the implicated function, rebuilds only the
 checkout container, verifies the replacement process, and removes its rule.
 
+### Use the MCP server instead
+
+Any MCP client can run the same investigation. With the stack running, build the
+server from the repository root and register it, for example with Claude Code:
+
+```sh
+go build -o bin/obi-mcp ./cmd/obi-mcp
+claude mcp add obi -- "$PWD/bin/obi-mcp" \
+  -obi-url http://127.0.0.1:8090/obi \
+  -tempo-url http://127.0.0.1:8090/tempo \
+  -include-values
+```
+
+`-include-values` shows the agent captured arguments such as the coupon code. The
+demo data is synthetic; leave the flag out for services that handle real data. See
+the [`obi-mcp` documentation](../../cmd/obi-mcp/README.md).
+
 ## Splunk presentation
 
 In Splunk APM, filter for `coupon-checkout` in namespace `obi-dynamic-demo` and

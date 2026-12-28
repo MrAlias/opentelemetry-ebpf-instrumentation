@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -66,7 +67,29 @@ func ruleResponse(rule ruleSnapshot) (map[string]any, error) {
 		response["actions"] = actions
 		response["action_results"] = rule.Actions
 	}
+	addExpiry(response, rule.ExpiresAt)
 	return response, nil
+}
+
+func addExpiry(response map[string]any, expiresAt time.Time) {
+	if !expiresAt.IsZero() {
+		response["expires_at"] = expiresAt.UTC().Format(time.RFC3339)
+	}
+}
+
+func queryTTL(r *http.Request) (time.Duration, error) {
+	raw := r.URL.Query().Get("ttl")
+	if raw == "" {
+		return 0, nil
+	}
+	ttl, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, err
+	}
+	if ttl <= 0 {
+		return 0, errors.New("ttl must be positive")
+	}
+	return ttl, nil
 }
 
 func compactMap(input map[string]any) map[string]any {
@@ -123,13 +146,18 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		ttl, err := queryTTL(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		id := r.PathValue("id")
 		if id == "" {
 			data, _ := yaml.Marshal(rule)
 			sum := sha256.Sum256(data)
 			id = hex.EncodeToString(sum[:16])
 		}
-		if _, err := m.ApplyRule(id, rule); err != nil {
+		if _, err := m.ApplyRuleWithTTL(id, rule, ttl); err != nil {
 			status := http.StatusUnprocessableEntity
 			if errors.Is(err, ErrActionsDisabled) {
 				status = http.StatusForbidden
@@ -168,6 +196,7 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 		if len(rule.Actions) > 0 {
 			response["actions"] = actions
 		}
+		addExpiry(response, m.ruleExpiry(id))
 		writeJSON(w, status, response)
 	}
 	mux.HandleFunc("POST /v1/dynamic-instrumentation/probes", apply)
@@ -207,6 +236,14 @@ func (m *Manager) dynamicRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"actions": m.ListActions(criteria)})
+	})
+	mux.HandleFunc("GET /v1/dynamic-instrumentation/processes", func(w http.ResponseWriter, r *http.Request) {
+		criteria, err := queryServiceCriteria(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"processes": m.ListProcesses(criteria)})
 	})
 	mux.HandleFunc("GET /v1/dynamic-instrumentation/symbols", func(w http.ResponseWriter, r *http.Request) {
 		criteria, err := queryServiceCriteria(r)

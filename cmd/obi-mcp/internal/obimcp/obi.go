@@ -1,0 +1,206 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package obimcp // import "go.opentelemetry.io/obi/cmd/obi-mcp/internal/obimcp"
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	apiPrefix        = "/v1/dynamic-instrumentation"
+	maxResponseBytes = 64 << 20
+	maxErrorBytes    = 512
+)
+
+// Selector holds the OBI discovery criteria that all have to match a process.
+type Selector struct {
+	OpenPorts      string `json:"open_ports,omitempty" jsonschema:"listening ports, such as 8080 or 8080-8089,9000"`
+	ExePath        string `json:"exe_path,omitempty" jsonschema:"glob for the executable path, such as */checkout"`
+	CmdArgs        string `json:"cmd_args,omitempty" jsonschema:"glob for the command line arguments"`
+	TargetPIDs     []int  `json:"target_pids,omitempty" jsonschema:"host process IDs; does not follow a restarted process"`
+	K8sNamespace   string `json:"k8s_namespace,omitempty" jsonschema:"glob for the Kubernetes namespace"`
+	K8sPodName     string `json:"k8s_pod_name,omitempty" jsonschema:"glob for the pod name"`
+	K8sServiceName string `json:"k8s_service_name,omitempty" jsonschema:"glob for the Kubernetes Service name"`
+	K8sDeployment  string `json:"k8s_deployment_name,omitempty" jsonschema:"glob for the Deployment name"`
+}
+
+func (s *Selector) empty() bool {
+	return s.OpenPorts == "" && s.ExePath == "" && s.CmdArgs == "" && len(s.TargetPIDs) == 0 &&
+		s.K8sNamespace == "" && s.K8sPodName == "" && s.K8sServiceName == "" && s.K8sDeployment == ""
+}
+
+type processInfo struct {
+	PID              int    `json:"pid"`
+	Executable       string `json:"executable"`
+	ServiceName      string `json:"service_name"`
+	ServiceNamespace string `json:"service_namespace"`
+	Language         string `json:"language"`
+	Ready            bool   `json:"ready"`
+}
+
+type processSymbols struct {
+	PID      int      `json:"pid"`
+	Language string   `json:"language"`
+	Symbols  []string `json:"symbols"`
+	Error    string   `json:"error"`
+}
+
+// Probe is the attachment state of one function in one process.
+type Probe struct {
+	PID         int    `json:"pid"`
+	Function    string `json:"function"`
+	SpanName    string `json:"span_name"`
+	ServiceName string `json:"service_name,omitempty"`
+	Language    string `json:"language,omitempty"`
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+}
+
+type spanTarget struct {
+	FunctionSpan string `json:"function_span"`
+}
+
+type spanRule struct {
+	Name string     `json:"name"`
+	On   spanTarget `json:"on"`
+}
+
+type ruleRequest struct {
+	Service []Selector `json:"service"`
+	Spans   []spanRule `json:"spans"`
+}
+
+type ruleState struct {
+	ID        string  `json:"id"`
+	Origin    string  `json:"origin"`
+	ExpiresAt string  `json:"expires_at"`
+	Probes    []Probe `json:"probes"`
+}
+
+// obiClient talks to the dynamic instrumentation API of one OBI instance.
+type obiClient struct {
+	name string
+	base string
+	http *http.Client
+}
+
+func newOBIClient(rawURL string, client *http.Client) (*obiClient, error) {
+	base, err := parseBaseURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return &obiClient{name: strings.TrimPrefix(strings.TrimPrefix(base, "http://"), "https://"), base: base, http: client}, nil
+}
+
+func parseBaseURL(rawURL string) (string, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("%q must be an http or https URL", rawURL)
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func (c *obiClient) processes(ctx context.Context, selector *Selector) ([]processInfo, error) {
+	query := url.Values{}
+	if selector != nil && !selector.empty() {
+		criteria, err := json.Marshal([]Selector{*selector})
+		if err != nil {
+			return nil, err
+		}
+		query.Set("service", string(criteria))
+	}
+	var response struct {
+		Processes []processInfo `json:"processes"`
+	}
+	err := doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/processes?"+query.Encode(), nil, &response)
+	return response.Processes, err
+}
+
+func (c *obiClient) symbols(ctx context.Context, selector Selector) ([]processSymbols, error) {
+	criteria, err := json.Marshal([]Selector{selector})
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Processes []processSymbols `json:"processes"`
+	}
+	query := url.Values{"service": {string(criteria)}}
+	err = doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/symbols?"+query.Encode(), nil, &response)
+	return response.Processes, err
+}
+
+func (c *obiClient) rules(ctx context.Context) ([]ruleState, error) {
+	var response struct {
+		Rules []ruleState `json:"rules"`
+	}
+	err := doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/rules", nil, &response)
+	return response.Rules, err
+}
+
+func (c *obiClient) applyRule(ctx context.Context, id string, rule ruleRequest, ttl time.Duration) (ruleState, error) {
+	var response ruleState
+	query := url.Values{"ttl": {ttl.String()}}
+	err := doJSON(ctx, c.http, http.MethodPut, c.ruleURL(id)+"?"+query.Encode(), rule, &response)
+	return response, err
+}
+
+func (c *obiClient) deleteRule(ctx context.Context, id string) error {
+	return doJSON(ctx, c.http, http.MethodDelete, c.ruleURL(id), nil, nil)
+}
+
+func (c *obiClient) ruleURL(id string) string {
+	return c.base + apiPrefix + "/rules/" + url.PathEscape(id)
+}
+
+func doJSON(ctx context.Context, client *http.Client, method, target string, body, result any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target, reader)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Accept", "application/json")
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, maxErrorBytes))
+		return fmt.Errorf("%s: %s", response.Status, strings.TrimSpace(string(message)))
+	}
+	if result == nil {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxResponseBytes {
+		return errors.New("response exceeds size limit")
+	}
+	return json.Unmarshal(data, result)
+}

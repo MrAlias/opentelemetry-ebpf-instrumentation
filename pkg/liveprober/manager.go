@@ -353,6 +353,9 @@ func (m *Manager) Close() error {
 		m.metrics.DynamicProbeInvocations(a.cookie, nil)
 		delete(m.probes, id)
 	}
+	for _, rule := range m.rules {
+		rule.lease.stop()
+	}
 	clear(m.rules)
 	clear(m.targets)
 	clear(m.matches)

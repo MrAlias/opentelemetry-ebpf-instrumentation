@@ -20,7 +20,7 @@ type FunctionValue struct {
 	Name      string `json:"name" jsonschema:"the name that captured values and actions use, such as arg0"`
 	Parameter string `json:"parameter,omitempty" jsonschema:"name in the source code"`
 	Type      string `json:"type"`
-	Kind      string `json:"kind" jsonschema:"values an action accepts: bool, int, uint, string, float, nilable (only zero) or opaque (none)"`
+	Kind      string `json:"kind" jsonschema:"values an action accepts: bool, int, uint, string, decimal (a number that can have a fraction), any (JSON, or a string when it is not valid JSON), nilable (only zero), or float and opaque (none)"`
 }
 
 // FunctionSignature describes a function as it is compiled into a process.
@@ -28,6 +28,8 @@ type FunctionSignature struct {
 	Source      string          `json:"source,omitempty" jsonschema:"file and line of the declaration"`
 	Args        []FunctionValue `json:"args"`
 	Results     []FunctionValue `json:"results"`
+	CanFail     bool            `json:"can_fail" jsonschema:"whether an action can use skip.error to make the function fail"`
+	LiveError   string          `json:"live_error,omitempty" jsonschema:"why an action can only be previewed"`
 	ActionError string          `json:"action_error,omitempty" jsonschema:"why actions cannot change this function"`
 }
 
@@ -55,7 +57,7 @@ type describeFunctionOutput struct {
 func (s *service) addDescribeTool(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "describe_function",
-		Description: "Show where a Go function is declared, its arguments and results, and whether an action can change it. Tells which source parameter a captured arg0 or return0 is. Does not attach anything.",
+		Description: "Show a function's arguments and results, where it is declared, and whether an action can change it or make it fail. Tells which source parameter a captured arg0 or return0 is. Does not attach anything.",
 		Annotations: readOnly("Describe a function"),
 	}, s.describeFunction)
 }

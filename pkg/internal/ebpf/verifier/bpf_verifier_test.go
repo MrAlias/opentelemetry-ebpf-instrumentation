@@ -21,6 +21,7 @@ import (
 
 	ebpfcommon "go.opentelemetry.io/obi/pkg/ebpf/common"
 	ebpfconvenience "go.opentelemetry.io/obi/pkg/internal/ebpf/convenience"
+	dynactionbpf "go.opentelemetry.io/obi/pkg/internal/ebpf/dynaction"
 	generictracerbpf "go.opentelemetry.io/obi/pkg/internal/ebpf/generictracer"
 	gotracerbpf "go.opentelemetry.io/obi/pkg/internal/ebpf/gotracer"
 	gpueventbpf "go.opentelemetry.io/obi/pkg/internal/ebpf/gpuevent"
@@ -273,6 +274,9 @@ func TestBPFVerifierWithConstants(t *testing.T) {
 	forEachCombination(t, "tpinjector/BpfFionreadFixup", tpinjectorbpf.LoadBpfFionreadFixup, []constOption{
 		{"g_bpf_debug", []any{true, false}},
 	})
+
+	// dynaction: the default definition changes nothing, so it loads on every kernel
+	loadAndVerify(t, "dynaction/Bpf", dynactionbpf.LoadBpf)
 
 	// watcher
 	forEachCombination(t, "watcher/Bpf", watcherbpf.LoadBpf, []constOption{

@@ -9,6 +9,7 @@ import (
 	"debug/elf"
 	"errors"
 	"io"
+	"time"
 
 	"go.opentelemetry.io/obi/pkg/appolly/app"
 	"go.opentelemetry.io/obi/pkg/config"
@@ -17,6 +18,10 @@ import (
 
 func (pt *ProcessTracer) AttachLiveSpan(app.PID, uint32, *config.CustomSpanSpec, uint64, string, uint64) (io.Closer, error) {
 	return nil, errors.New("live probes require Linux")
+}
+
+func (pt *ProcessTracer) AttachLiveAction(app.PID, *config.DynamicActionSpec, time.Time) (io.Closer, error) {
+	return nil, errors.New("dynamic actions require Linux")
 }
 
 type SymbolCache struct{}

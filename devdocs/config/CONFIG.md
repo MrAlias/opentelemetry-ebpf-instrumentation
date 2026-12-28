@@ -163,6 +163,7 @@ DiscoveryConfig for the discover.ProcessFinder pipeline
 
 | YAML Path | Type | Env Var | Default | Values | Deprecated | Description |
 |---|---|---|---|---|---|---|
+| `dynamic_instrumentation.allow_actions` | `boolean` | `OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ALLOW_ACTIONS` | `false` |  |  | Permits rules to change how instrumented processes execute. |
 | `dynamic_instrumentation.enabled` | `boolean` | `OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ENABLED` | `false` |  |  |  |
 | `dynamic_instrumentation.listen_address` | `string` | `OTEL_EBPF_DYNAMIC_INSTRUMENTATION_LISTEN_ADDRESS` |  |  |  |  |
 | `dynamic_instrumentation.max_cached_binary_bytes` | `integer` |  | `8388608` |  |  |  |
@@ -684,6 +685,7 @@ Buckets defines the histograms bucket boundaries, and allows users to redefine t
 
 | Field | Type | Values | Description |
 |---|---|---|---|
+| `actions` | [`DynamicActionSpec`](#dynamicactionspec)[] |  |  |
 | `service` | [`GlobAttributes`](#globattributes)[] |  | GlobDefinitionCriteria allows defining a group of services to be instrumented according to a set of attributes. If a given executable/service matches multiple of the attributes, the earliest defined service will take precedence. |
 | `spans` | [`CustomSpanSpec`](#customspanspec)[] |  |  |
 
@@ -829,6 +831,20 @@ CustomSpanSpec defines one span. Exactly one target key inside `on:` is required
 | `name` | `string` |  |  |
 | `on` | [`CustomSpanTarget`](#customspantarget) |  | CustomSpanTarget enumerates probe-target options. Exactly one of {USDTNoRet, USDTSpan, FunctionNoRet, FunctionSpan} must be non-empty. |
 
+### DynamicActionSpec
+
+DynamicActionSpec changes how one Go function of a running process executes. Arguments are named arg0, arg1, ... like the attributes of a function span.
+
+| Field | Type | Values | Description |
+|---|---|---|---|
+| `dry_run` | `boolean` |  | Counts the calls that would be changed without changing them. |
+| `function` | `string` |  | Is an exact symbol name. Globs are rejected because every matched function would change behavior. |
+| `name` | `string` |  |  |
+| `set_args` | `map[string]string` |  | Replaces arguments before the function runs. |
+| `skip` | [`DynamicActionSkip`](#dynamicactionskip) |  | Returns to the caller without running the function. |
+| `ttl` | `duration` | `30s`, `5m`, `1ms`, etc | Is how long the action stays active after the rule is applied. |
+| `when` | [`DynamicActionCondition`](#dynamicactioncondition)[] |  | Restricts the action to calls whose arguments satisfy every condition. |
+
 ### HTTPParsingMatch
 
 HTTPParsingMatch defines matching criteria for an HTTP parsing rule. Header rules use Patterns and CaseSensitive. Body rules use ObfuscationJSONPaths. URLPathPatterns and Methods are shared across both types.
@@ -870,6 +886,20 @@ CustomSpanTarget enumerates probe-target options. Exactly one of {USDTNoRet, USD
 | `match` | [`CustomSpanMatch`](#customspanmatch) |  | Drops events whose probe arg at Match.Arg does not equal Match.Value (byte-for-byte). In-BPF filter; valid on any USDT shape. |
 | `usdt_noret` | `string` |  | Attaches a uprobe at a single stapsdt probe "<provider>:<name>"; each fire emits a zero-duration marker event. |
 | `usdt_span` | `string` |  | Is "<provider>:<base>"; OBI attaches at "<base>_start" and "<base>_end" and emits a span whose duration spans the two probes. Pairing correlates on arg_int[0]. |
+
+### DynamicActionCondition
+
+| Field | Type | Values | Description |
+|---|---|---|---|
+| `arg` | `string` |  |  |
+| `op` | `string` | `equals`, `greater_than`, `less_than`, `not_equals` |  |
+| `value` | `string` |  |  |
+
+### DynamicActionSkip
+
+| Field | Type | Values | Description |
+|---|---|---|---|
+| `returns` | `string`[] |  | Has one entry for each result of the function: a constant, the name of an argument to return unchanged, or "zero". |
 
 ### NumericRange
 

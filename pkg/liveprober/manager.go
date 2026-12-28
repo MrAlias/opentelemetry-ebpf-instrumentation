@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -107,6 +108,9 @@ type Manager struct {
 	services       map[int]dynamicService
 	dynamic        map[dynamicKey]*dynamicAttachment
 	suppressed     map[dynamicKey]bool
+	actions        map[dynamicKey]*actionAttachment
+	allowActions   bool
+	now            func() time.Time
 	changed        chan struct{}
 	updated        chan struct{}
 	requestTimeout time.Duration
@@ -127,6 +131,7 @@ func New() *Manager {
 		metrics: imetrics.NoopReporter{},
 		rules:   map[string]ruleState{}, matches: map[int]ProcessMatcher{}, services: map[int]dynamicService{},
 		dynamic: map[dynamicKey]*dynamicAttachment{}, suppressed: map[dynamicKey]bool{},
+		actions: map[dynamicKey]*actionAttachment{}, now: time.Now,
 		changed: make(chan struct{}, 1), updated: make(chan struct{}), maxProbes: 1024, requestTimeout: 10 * time.Second,
 
 		targets:        make(map[int]target),
@@ -174,6 +179,13 @@ func (m *Manager) detachTargetLocked(pid int, status string) {
 	for key := range m.dynamic {
 		if key.pid == pid {
 			_ = m.removeDynamicLocked(key)
+		}
+	}
+	for key := range m.actions {
+		if key.pid == pid {
+			if err := m.removeActionLocked(key, status); err != nil {
+				slog.Warn("removing dynamic action", "error", err)
+			}
 		}
 	}
 	for _, a := range m.probes {
@@ -327,6 +339,9 @@ func (m *Manager) Close() error {
 	var err error
 	for key := range m.dynamic {
 		err = errors.Join(err, m.removeDynamicLocked(key))
+	}
+	for key := range m.actions {
+		err = errors.Join(err, m.removeActionLocked(key, "shutdown"))
 	}
 	for id, a := range m.probes {
 		if a.timer != nil {

@@ -41,6 +41,9 @@ func regList(a Arch) []int {
 	}
 }
 
+// IntRegisterCount returns how many integer registers carry arguments and results.
+func IntRegisterCount(a Arch) int { return len(regList(a)) }
+
 // regAllocator hands out int-register slots in regabi order.
 type regAllocator struct {
 	regs []int

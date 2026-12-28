@@ -86,7 +86,8 @@ type ActionCondition struct {
 
 // ActionSkip returns to the caller without running the function.
 type ActionSkip struct {
-	Returns []string `json:"returns" jsonschema:"one value for each result, in order: a boolean or integer, an argument to pass through such as arg1, or zero for the Go zero value"`
+	Returns []string `json:"returns,omitempty" jsonschema:"one value for each result, in order: a constant that fits the result's kind, an argument to pass through such as arg1, or zero for the empty value of the type"`
+	Error   string   `json:"error,omitempty" jsonschema:"message of an error to fail with instead of returning; only when describe_function reports can_fail, and not together with returns"`
 }
 
 // Action changes how one function runs.
@@ -135,12 +136,6 @@ type ruleState struct {
 	Service       json.RawMessage `json:"service"`
 	Actions       []Action        `json:"actions"`
 	ActionResults []ActionResult  `json:"action_results"`
-}
-
-// actionSupport tells whether actions can run live, or only as previews.
-type actionSupport struct {
-	Live   bool   `json:"live"`
-	Reason string `json:"reason"`
 }
 
 type actionRequest struct {
@@ -233,14 +228,6 @@ func (c *obiClient) signatures(ctx context.Context, selector Selector, function 
 	query := url.Values{"service": {string(criteria)}, "function": {function}}
 	err = doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/signature?"+query.Encode(), nil, &response)
 	return response.Processes, err
-}
-
-func (c *obiClient) actionSupport(ctx context.Context) (actionSupport, error) {
-	var response struct {
-		Actions actionSupport `json:"actions"`
-	}
-	err := doJSON(ctx, c.http, http.MethodGet, c.base+apiPrefix+"/capabilities", nil, &response)
-	return response.Actions, err
 }
 
 func (c *obiClient) rules(ctx context.Context) ([]ruleState, error) {

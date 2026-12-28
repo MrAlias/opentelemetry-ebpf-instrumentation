@@ -24,7 +24,7 @@ const (
 func (s *service) addActionTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "preview_action",
-		Description: "Prepare a mitigation for a Go function and count the calls it would change, without changing anything. Skip the function and return chosen values, or run it with replaced arguments. Call describe_function first for the names of the arguments and the number of results.",
+		Description: "Prepare a mitigation for a function and count the calls it would change, without changing anything. Skip the function and return chosen values or fail with an error, or run it with replaced arguments. Call describe_function first for the names of the arguments, the results, and whether it can fail.",
 		Annotations: &mcp.ToolAnnotations{Title: "Preview an action", DestructiveHint: new(false), OpenWorldHint: new(false)},
 	}, s.previewAction)
 	mcp.AddTool(server, &mcp.Tool{
@@ -39,7 +39,7 @@ type previewActionInput struct {
 	Function   string            `json:"function" jsonschema:"exact name from find_functions"`
 	Name       string            `json:"name" jsonschema:"short purpose in lower case letters, digits and dashes, such as bypass-coupon"`
 	When       []ActionCondition `json:"when,omitempty" jsonschema:"change only calls that satisfy all of these conditions, at most 4; without any, every call changes"`
-	Skip       *ActionSkip       `json:"skip,omitempty" jsonschema:"return without running the function; exactly one of skip and set_args is required"`
+	Skip       *ActionSkip       `json:"skip,omitempty" jsonschema:"return or fail without running the function; exactly one of skip and set_args is required"`
 	SetArgs    map[string]string `json:"set_args,omitempty" jsonschema:"arguments to replace before the function runs, such as {\"arg0\": \"100\"}; takes the same values as skip.returns"`
 	TTLMinutes int               `json:"ttl_minutes,omitempty" jsonschema:"minutes until the preview stops on its own; 15 by default and at most 60"`
 }
@@ -50,7 +50,7 @@ type actionOutput struct {
 	NextStep  string         `json:"next_step"`
 	OBIErrors []OBIError     `json:"obi_errors,omitempty"`
 
-	CannotGoLive []OBIError `json:"cannot_go_live,omitempty" jsonschema:"nodes where apply_action will fail, and why"`
+	CannotGoLive []OBIError `json:"cannot_go_live,omitempty" jsonschema:"where apply_action will fail, and why"`
 }
 
 func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, input previewActionInput) (*mcp.CallToolResult, actionOutput, error) {
@@ -86,7 +86,7 @@ func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, inp
 	}
 	output.OBIErrors = slices.Concat(failed, output.OBIErrors)
 	output.Rules = actionRules(applied)
-	output.CannotGoLive = liveActionProblems(ctx, applied)
+	output.CannotGoLive = liveActionProblems(ctx, applied, input.Service, input.Function)
 	output.NextStep = "Nothing has changed yet. Wait for traffic, then compare matched with calls in list_instrumentation. Call apply_action once the matched calls are the ones you intend to change."
 	if hasActionStatus(applied, "pending") {
 		output.NextStep = "The preview is still loading. Poll list_instrumentation until it is attached."
@@ -97,16 +97,24 @@ func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, inp
 	return nil, output, nil
 }
 
-// liveActionProblems warns early about kernels that only support previews.
-func liveActionProblems(ctx context.Context, applied []appliedAction) []OBIError {
+// liveActionProblems warns early about processes that only support previews.
+func liveActionProblems(ctx context.Context, applied []appliedAction, selector Selector, function string) []OBIError {
 	clients := make([]*obiClient, 0, len(applied))
 	for i := range applied {
 		clients = append(clients, applied[i].target.client)
 	}
 	var problems []OBIError
-	for _, result := range queryAll(clients, func(client *obiClient) (actionSupport, error) { return client.actionSupport(ctx) }) {
-		if result.err == nil && !result.value.Live {
-			problems = append(problems, OBIError{OBI: result.client.name, Error: result.value.Reason})
+	for _, result := range queryAll(clients, func(client *obiClient) ([]processSignature, error) {
+		return client.signatures(ctx, selector, function)
+	}) {
+		for _, process := range result.value {
+			if process.Signature == nil || process.Signature.LiveError == "" {
+				continue
+			}
+			problem := OBIError{OBI: result.client.name, Error: process.Signature.LiveError}
+			if !slices.Contains(problems, problem) {
+				problems = append(problems, problem)
+			}
 		}
 	}
 	return problems

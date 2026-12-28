@@ -31,13 +31,6 @@ const (
 	maxJavaSymbolBytes    = 64 << 20
 )
 
-const (
-	javaListMethods byte = iota + 1
-	javaAttachMethod
-	javaDetachMethod
-	javaClaimSession
-)
-
 type javaEndpoint struct {
 	port     uint32
 	token    [16]byte
@@ -147,7 +140,7 @@ func (t *DynamicTarget) ResolveLiveSymbols(pid app.PID, pattern string) ([]strin
 	key := javaSymbolIdentity{pid: t.pid, start: t.startTime, revision: revision}
 	symbols, cached := t.symbols.get(key)
 	if !cached {
-		symbols, err = t.command(t.ctx, javaListMethods, "", 0)
+		symbols, err = t.Command(t.ctx, agentctl.Request{Operation: agentctl.List})
 		if err != nil {
 			return nil, err
 		}
@@ -163,6 +156,28 @@ func (t *DynamicTarget) ResolveLiveSymbols(pid app.PID, pattern string) ([]strin
 		return nil, fmt.Errorf("no loaded Java method matches %q", pattern)
 	}
 	return matched, nil
+}
+
+// AttachLiveAction changes how a function executes until the returned closer is
+// closed, the action expires, or OBI stops renewing it.
+func (t *DynamicTarget) AttachLiveAction(pid app.PID, action *config.DynamicActionSpec, expires time.Time) (io.Closer, error) {
+	if pid != t.pid {
+		return nil, errors.New("java target PID mismatch")
+	}
+	return agentctl.AttachAction(t.ctx, t, action, expires)
+}
+
+func (t *DynamicTarget) ResolveLiveSignature(pid app.PID, function string) (config.DynamicFunctionSignature, error) {
+	if pid != t.pid {
+		return config.DynamicFunctionSignature{}, errors.New("java target PID mismatch")
+	}
+	return agentctl.Describe(t.ctx, t, function)
+}
+
+// Gone reports whether the process exited, even if another one has its PID now.
+func (t *DynamicTarget) Gone() bool {
+	start, err := procs.StartTime(t.pid)
+	return errors.Is(err, os.ErrNotExist) || (err == nil && start != t.startTime)
 }
 
 func (t *DynamicTarget) AttachLiveSpan(pid app.PID, _ uint32, span *config.CustomSpanSpec, cookie uint64, id string, generation uint64) (io.Closer, error) {
@@ -185,12 +200,12 @@ func (t *DynamicTarget) AttachLiveSpan(pid app.PID, _ uint32, span *config.Custo
 	if err != nil {
 		return nil, err
 	}
-	if _, err = t.command(t.ctx, javaAttachMethod, span.FunctionSymbol(), cookie); err != nil {
+	if _, err = t.Command(t.ctx, agentctl.Request{Operation: agentctl.Attach, Name: span.FunctionSymbol(), Cookie: cookie}); err != nil {
 		_ = registration.Close()
 		rollback := context.WithoutCancel(t.ctx)
-		_, detachErr := t.command(rollback, javaDetachMethod, "", cookie)
+		_, detachErr := t.Command(rollback, agentctl.Request{Operation: agentctl.Detach, Cookie: cookie})
 		if prior != 0 {
-			_, restoreErr := t.command(rollback, javaAttachMethod, method, prior)
+			_, restoreErr := t.Command(rollback, agentctl.Request{Operation: agentctl.Attach, Name: method, Cookie: prior})
 			err = errors.Join(err, restoreErr)
 		}
 		return nil, errors.Join(err, detachErr)
@@ -215,8 +230,8 @@ func (p *javaDynamicProbe) Invocations() (uint64, error) {
 func (p *javaDynamicProbe) Close() error {
 	p.target.probesMu.Lock()
 	defer p.target.probesMu.Unlock()
-	_, remoteErr := p.target.command(context.WithoutCancel(p.target.ctx), javaDetachMethod, "", p.cookie)
-	if start, err := procs.StartTime(p.target.pid); errors.Is(err, os.ErrNotExist) || (err == nil && start != p.target.startTime) {
+	_, remoteErr := p.target.Command(context.WithoutCancel(p.target.ctx), agentctl.Request{Operation: agentctl.Detach, Cookie: p.cookie})
+	if p.target.Gone() {
 		remoteErr = nil
 	}
 	if remoteErr == nil && p.target.cookies[p.method] == p.cookie {
@@ -226,7 +241,7 @@ func (p *javaDynamicProbe) Close() error {
 	return errors.Join(remoteErr, p.err)
 }
 
-func (t *DynamicTarget) command(parent context.Context, operation byte, method string, cookie uint64) ([]string, error) {
+func (t *DynamicTarget) Command(parent context.Context, request agentctl.Request) ([]string, error) {
 	t.rpcMu.Lock()
 	defer t.rpcMu.Unlock()
 	start, err := procs.StartTime(t.pid)
@@ -242,16 +257,16 @@ func (t *DynamicTarget) command(parent context.Context, operation byte, method s
 	endpoint := t.endpoint
 	t.mu.Unlock()
 	if t.claimedToken != endpoint.token {
-		if _, err := t.exchange(ctx, endpoint, javaClaimSession, "", 0); err != nil {
+		if _, err := t.exchange(ctx, endpoint, agentctl.Request{Operation: agentctl.Claim}); err != nil {
 			return nil, err
 		}
 		t.claimedToken = endpoint.token
 	}
-	return t.exchange(ctx, endpoint, operation, method, cookie)
+	return t.exchange(ctx, endpoint, request)
 }
 
-func (t *DynamicTarget) exchange(ctx context.Context, endpoint javaEndpoint, operation byte, method string, cookie uint64) ([]string, error) {
-	return agentctl.Exchange(ctx, t.pid, endpoint.port, endpoint.token, t.session, operation, method, cookie)
+func (t *DynamicTarget) exchange(ctx context.Context, endpoint javaEndpoint, request agentctl.Request) ([]string, error) {
+	return agentctl.Exchange(ctx, t.pid, endpoint.port, endpoint.token, t.session, request)
 }
 
 func readJavaString(reader io.Reader) (string, error) {

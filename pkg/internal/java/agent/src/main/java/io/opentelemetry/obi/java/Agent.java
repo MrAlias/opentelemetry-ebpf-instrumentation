@@ -304,6 +304,12 @@ public class Agent {
     Map<String, byte[]> dynamicClasses = new HashMap<>();
     for (String name :
         new String[] {
+          "io.opentelemetry.obi.java.dynamic.DynamicActionRuntime",
+          "io.opentelemetry.obi.java.dynamic.DynamicActionRuntime$Action",
+          "io.opentelemetry.obi.java.dynamic.DynamicActionRuntime$Condition",
+          "io.opentelemetry.obi.java.dynamic.DynamicActionRuntime$Definition",
+          "io.opentelemetry.obi.java.dynamic.DynamicActionRuntime$Skip",
+          "io.opentelemetry.obi.java.dynamic.DynamicActionRuntime$Value",
           "io.opentelemetry.obi.java.dynamic.DynamicSpanRuntime",
           "io.opentelemetry.obi.java.dynamic.DynamicSpanRuntime$1",
           "io.opentelemetry.obi.java.dynamic.DynamicSpanRuntime$Invocation",

@@ -10,6 +10,7 @@
   const crypto = require('crypto');
   const { AsyncLocalStorage, createHook } = require('async_hooks');
   const { types } = require('util');
+  const { performance } = require('perf_hooks');
   const Module = require('module');
   const API = Symbol.for('opentelemetry.js.api.1');
   const SPAN = Symbol.for('OpenTelemetry Context Key SPAN');
@@ -22,8 +23,13 @@
   const MAX_ARGS = 12;
   const MAX_STRING = 127;
   const MAX_PAYLOAD = 1900;
+  const MAX_REQUEST = 2 * 65536;
   const scopes = new AsyncLocalStorage();
+  // An action stops when OBI has not renewed it for this long, for example after a crash.
+  const ACTION_LEASE_MS = 30000;
   const probes = new Map();
+  const actions = new Map();
+  const hooks = new Set();
   const wrappers = new WeakMap();
   const token = crypto.randomBytes(16);
   let session;
@@ -89,8 +95,84 @@
     };
   }
 
-  function invoke(probe, fn, receiver, args) {
-    if (!probe.active || emitting) return Reflect.apply(fn, receiver, args);
+  // Values have no declared type, so a constant is JSON, or a string when it is not valid JSON.
+  function constant(text) {
+    if (text === 'zero') return undefined;
+    try { return JSON.parse(text); } catch (_) { return text; }
+  }
+
+  // Converts text to the type of an argument that was passed. Throws when it has no such value.
+  function convert(text, like) {
+    switch (typeof like) {
+      case 'string': return text === 'zero' ? '' : text;
+      case 'number': {
+        const number = text === 'zero' ? 0 : text.trim() ? Number(text) : NaN;
+        if (Number.isNaN(number)) throw new TypeError(text + ' is not a number');
+        return number;
+      }
+      case 'bigint': return text === 'zero' ? 0n : BigInt(text);
+      case 'boolean':
+        if (!['true', 'false', 'zero'].includes(text)) throw new TypeError(text + ' is not a boolean');
+        return text === 'true';
+      default: return constant(text);
+    }
+  }
+
+  function matches({ index, op, value }, args) {
+    const actual = args[index];
+    if (!['string', 'number', 'bigint', 'boolean'].includes(typeof actual)) return false;
+    let expected;
+    try { expected = convert(value, actual); } catch (_) { return false; }
+    switch (op) {
+      case 'equals': return actual === expected;
+      case 'not_equals': return actual !== expected;
+      case 'greater_than': return typeof actual !== 'string' && actual > expected;
+      case 'less_than': return typeof actual !== 'string' && actual < expected;
+      default: return false;
+    }
+  }
+
+  function copyOr(text, args, otherwise) {
+    const source = /^arg(\d+)$/.exec(text);
+    return source ? args[source[1]] : otherwise(text);
+  }
+
+  // Returns undefined when a value does not fit the argument that was passed.
+  function replace(action, args) {
+    const replaced = [...args];
+    try {
+      for (const { index, value } of action.replacements) {
+        replaced[index] = copyOr(value, args, text => convert(text, args[index]));
+      }
+    } catch (_) { return undefined; }
+    return replaced;
+  }
+
+  function run(hook, receiver, args) {
+    const { action, original } = hook;
+    const now = performance.now();
+    if (!action || now >= action.expires || now - action.renewed >= ACTION_LEASE_MS) {
+      return Reflect.apply(original, receiver, args);
+    }
+    action.calls++;
+    const replaced = action.conditions.every(condition => matches(condition, args)) && replace(action, args);
+    if (!replaced) return Reflect.apply(original, receiver, args);
+    action.matched++;
+    if (action.dryRun) return Reflect.apply(original, receiver, args);
+    if (action.mode === 'set') return Reflect.apply(original, receiver, replaced);
+
+    const asynchronous = types.isAsyncFunction(original);
+    if (action.mode === 'error') {
+      const error = new Error(action.error);
+      if (asynchronous) return Promise.reject(error);
+      throw error;
+    }
+    const result = action.returns === undefined ? undefined : copyOr(action.returns, args, constant);
+    return asynchronous ? Promise.resolve(result) : result;
+  }
+
+  function invoke(probe, hook, receiver, args) {
+    if (!probe.active || emitting) return run(hook, receiver, args);
     let scope;
     let sdk;
     try {
@@ -124,7 +206,7 @@
         (context.traceFlags & 255).toString(16).padStart(2, '0') +
         (sdk ? '0' : '1'));
       lastScope = scope;
-    } catch (_) { return Reflect.apply(fn, receiver, args); }
+    } catch (_) { return run(hook, receiver, args); }
 
     const finish = (value, failed) => {
       if (!scope.active) return;
@@ -152,7 +234,7 @@
 
     const call = () => {
       try {
-        const result = Reflect.apply(fn, receiver, args);
+        const result = run(hook, receiver, args);
         if (types.isPromise(result)) {
           // Return the chained promise so rejection semantics remain observable
           // to the caller; an ignored side-chain would mask unhandled rejections.
@@ -214,30 +296,107 @@
     return catalog;
   }
 
+  function find(name) {
+    const entry = discover().get(name);
+    if (!entry) throw new Error('No writable CommonJS function matches ' + name);
+    return entry;
+  }
+
+  // A hook replaces one export for as long as it has a probe or an action.
+  function hookFor(entry) {
+    for (const hook of hooks) {
+      if (hook.owner === entry.owner && hook.key === entry.key && hook.original === entry.original) return hook;
+    }
+    const hook = { ...entry };
+    hook.wrapper = new Proxy(entry.original, {
+      apply(_, receiver, args) {
+        return hook.probe ? invoke(hook.probe, hook, receiver, args) : run(hook, receiver, args);
+      },
+    });
+    Object.defineProperty(entry.owner, entry.key, { ...entry.descriptor, value: hook.wrapper });
+    wrappers.set(hook.wrapper, hook);
+    hooks.add(hook);
+    return hook;
+  }
+
+  function release(hook) {
+    if (hook.probe || hook.action) return;
+    const descriptor = Object.getOwnPropertyDescriptor(hook.owner, hook.key);
+    if (descriptor && descriptor.value === hook.wrapper) {
+      Object.defineProperty(hook.owner, hook.key, { ...descriptor, value: hook.original });
+    }
+    hooks.delete(hook);
+  }
+
   function detach(cookie) {
     const probe = probes.get(cookie);
     if (!probe) return;
     probe.active = false;
-    const descriptor = Object.getOwnPropertyDescriptor(probe.owner, probe.key);
-    if (descriptor && descriptor.value === probe.wrapper) {
-      Object.defineProperty(probe.owner, probe.key, { ...descriptor, value: probe.original });
-    }
     probes.delete(cookie);
+    if (probe.hook.probe === probe) probe.hook.probe = undefined;
+    release(probe.hook);
   }
 
   function attach(name, cookie) {
-    const entry = discover().get(name);
-    if (!entry) throw new Error('No writable CommonJS function matches ' + name);
-    const prior = [...probes.values()].find(p => p.owner === entry.owner && p.key === entry.key);
-    if (prior && prior.cookie === cookie && prior.active) return;
-    const probe = { ...entry, cookie, name, active: true };
-    probe.wrapper = new Proxy(entry.original, {
-      apply(target, receiver, args) { return invoke(probe, target, receiver, args); },
-    });
-    Object.defineProperty(entry.owner, entry.key, { ...entry.descriptor, value: probe.wrapper });
-    wrappers.set(probe.wrapper, probe);
-    probes.set(cookie, probe);
+    const hook = hookFor(find(name));
+    const prior = hook.probe;
+    if (prior && prior.cookie === cookie) return;
+    hook.probe = { cookie, hook, active: true };
+    probes.set(cookie, hook.probe);
     if (prior) detach(prior.cookie);
+  }
+
+  function detachAction(cookie) {
+    const action = actions.get(cookie);
+    if (!action) return;
+    actions.delete(cookie);
+    action.hook.action = undefined;
+    release(action.hook);
+  }
+
+  function argumentIndex(name) { return Number(name.slice('arg'.length)); }
+
+  function attachAction(name, cookie, definition) {
+    const next = () => definition.string();
+    const list = () => Array.from({ length: Number(next()) }, next);
+    const now = performance.now();
+    const action = {
+      renewed: now, expires: now + Number(next()), dryRun: next() === 'true', mode: next(),
+      calls: 0, matched: 0, conditions: [], replacements: [],
+    };
+    const conditions = list();
+    for (let i = 0; i < conditions.length; i += 3) {
+      action.conditions.push({ index: argumentIndex(conditions[i]), op: conditions[i + 1], value: conditions[i + 2] });
+    }
+    const values = list();
+    if (action.mode === 'error') action.error = values[0];
+    else if (action.mode === 'skip') {
+      if (values.length > 1) throw new Error('skip.returns has ' + values.length + ' values, a function has one result');
+      action.returns = values[0];
+    } else {
+      for (let i = 0; i < values.length; i += 2) {
+        action.replacements.push({ index: argumentIndex(values[i]), value: values[i + 1] });
+      }
+    }
+    const hook = hookFor(find(name));
+    if (hook.action) throw new Error('The function already has an action');
+    action.hook = hook;
+    hook.action = action;
+    actions.set(cookie, action);
+  }
+
+  function renewAction(cookie) {
+    const action = actions.get(cookie);
+    if (!action) throw new Error('The action is no longer attached');
+    action.renewed = performance.now();
+    return [action.calls, action.matched].map(String);
+  }
+
+  // The argument count, then name, type, kind and bits of each argument and of the result.
+  function describe(name) {
+    const { original } = find(name);
+    const value = ['', 'any', 'any', '0'];
+    return [String(original.length), ...Array(original.length + 1).fill(value).flat()];
   }
 
   function wireString(value) {
@@ -246,27 +405,54 @@
     return Buffer.concat([size, text]);
   }
 
-  function command(data) {
-    if (!crypto.timingSafeEqual(data.subarray(0, 16), token)) throw new Error('Invalid agent token');
-    const requestedSession = data.subarray(16, 32).toString('hex');
-    const op = data[32];
-    if (op === 4) {
-      if (requestedSession !== session) {
+  // Reads the fields of a request. Throws a RangeError when the request is incomplete.
+  function reader(data, offset = 0) {
+    const take = size => {
+      if (offset + size > data.length) throw new RangeError('Incomplete agent command');
+      return data.subarray(offset, offset += size);
+    };
+    const bytes = () => take(take(4).readUInt32BE());
+    return {
+      take, bytes,
+      string: () => bytes().toString(),
+      cookie: () => take(8).toString('hex'),
+    };
+  }
+
+  function parse(data) {
+    const input = reader(data);
+    const request = { token: input.take(16), session: input.take(16).toString('hex'), op: input.take(1)[0] };
+    if ([2, 5, 8].includes(request.op)) request.name = input.string();
+    if ([2, 3, 5, 6, 7].includes(request.op)) request.cookie = input.cookie();
+    if (request.op === 5) request.definition = input.bytes();
+    return request;
+  }
+
+  function reply(strings) {
+    const count = Buffer.alloc(4); count.writeUInt32BE(strings.length);
+    return Buffer.concat([Buffer.from([0]), count, ...strings.map(wireString)]);
+  }
+
+  function command(request) {
+    if (!crypto.timingSafeEqual(request.token, token)) throw new Error('Invalid agent token');
+    if (request.op === 4) {
+      if (request.session !== session) {
         for (const cookie of probes.keys()) detach(cookie);
-        session = requestedSession;
+        for (const cookie of actions.keys()) detachAction(cookie);
+        session = request.session;
       }
-    } else {
-      if (requestedSession !== session) throw new Error('Agent session was replaced');
-      if (op === 1) {
-        const names = [...discover().keys()].sort();
-        const count = Buffer.alloc(4); count.writeUInt32BE(names.length);
-        return Buffer.concat([Buffer.from([0]), count, ...names.map(wireString)]);
-      }
-      if (op === 2) {
-        const length = data.readUInt32BE(33);
-        attach(data.subarray(37, 37 + length).toString(), data.subarray(37 + length, 45 + length).toString('hex'));
-      } else if (op === 3) detach(data.subarray(33, 41).toString('hex'));
-      else throw new Error('Unknown agent command');
+      return Buffer.from([0]);
+    }
+    if (request.session !== session) throw new Error('Agent session was replaced');
+    switch (request.op) {
+      case 1: return reply([...discover().keys()].sort());
+      case 2: attach(request.name, request.cookie); break;
+      case 3: detach(request.cookie); break;
+      case 5: attachAction(request.name, request.cookie, reader(request.definition)); break;
+      case 6: detachAction(request.cookie); break;
+      case 7: return reply(renewAction(request.cookie));
+      case 8: return reply(describe(request.name));
+      default: throw new Error('Unknown agent command');
     }
     return Buffer.from([0]);
   }
@@ -280,18 +466,11 @@
     socket.on('data', chunk => {
       if (complete) return;
       data = Buffer.concat([data, chunk]);
-      if (data.length > 65581) { socket.destroy(); return; }
-      if (data.length < 33) return;
-      const op = data[32];
-      let length = op === 3 ? 41 : 33;
-      if (op === 2) {
-        if (data.length < 37) return;
-        length = 45 + data.readUInt32BE(33);
-        if (length > 65581) { socket.destroy(); return; }
-      }
-      if (data.length < length) return;
+      if (data.length > MAX_REQUEST) { socket.destroy(); return; }
+      let request;
+      try { request = parse(data); } catch (_) { return; }
       complete = true;
-      try { socket.end(command(data)); }
+      try { socket.end(command(request)); }
       catch (error) { socket.end(Buffer.concat([Buffer.from([1]), wireString(String(error.message))])); }
     });
   });

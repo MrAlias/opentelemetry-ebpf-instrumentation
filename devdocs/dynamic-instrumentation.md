@@ -146,10 +146,12 @@ curl --get http://127.0.0.1:8089/v1/dynamic-instrumentation/signature \
 
 Each argument has the `name` that rules and captured values use (`arg0`), and the
 `parameter` name and `type` from the source code. `kind` tells which values an action
-accepts for it: `bool`, `int`, `uint`, `string`, `float`, `nilable` (only `zero`), or
-`opaque` (none). `action_error` explains why actions cannot target the function.
+accepts for it: `bool`, `int`, `uint`, `decimal`, `string`, `any` (JSON), `nilable` (only
+`zero`), or `float` and `opaque` (none). `action_error` explains why actions cannot target
+the function, and `live_error` why they only work as dry runs. `can_fail` tells whether
+`skip.error` works.
 Methods can include their receiver as `arg0`: use the names as they are returned.
-Signatures need a Go executable with debug information.
+Signatures of Go functions need debug information in the executable.
 
 List the latest calls of the functions that have spans, optionally for one `service`
 or `function`. Each entry has the 100 most recent and the 20 slowest calls since its
@@ -162,8 +164,8 @@ curl http://127.0.0.1:8089/v1/dynamic-instrumentation/calls
 ```
 
 `GET /v1/dynamic-instrumentation/capabilities` reports whether actions are `allowed`
-by the configuration, and whether they can run `live` on this kernel or only as dry
-runs, with the `reason` when they cannot.
+by the configuration, and whether Go actions can run `live` on this kernel or only as dry
+runs, with the `reason` when they cannot. `live_error` of a signature covers every language.
 
 Remove a specific function, or a glob of functions, from matching processes:
 
@@ -186,8 +188,8 @@ the named-function API above resolves addresses and return sites inside OBI.
 
 ## Actions
 
-An action changes how a Go function executes, to contain a failure while a fix
-rolls out. It can skip the function or replace its arguments, optionally only for
+An action changes how a function of a Go, Java, or Node.js process executes, to contain
+a failure while a fix rolls out. It can skip the function or replace its arguments, optionally only for
 calls whose arguments match. The process is not restarted or patched on disk, and
 removing the action restores the original behavior on the next call.
 
@@ -222,6 +224,7 @@ endpoint, then apply it again without `dry_run`.
 | `function` | Exact symbol. Globs are not expanded. |
 | `when` | Up to four conditions that must all hold: `equals`, `not_equals`, `greater_than`, or `less_than`. Strings support the first two and are limited to 64 bytes. |
 | `skip.returns` | Returns to the caller without running the function. Needs one value for each result: a boolean or integer, the name of an argument to pass through, or `zero`. |
+| `skip.error` | Makes the function fail with this message instead of returning. Not available for Go. |
 | `set_args` | Runs the function with replaced arguments, using the same values. For example `{"arg0": "100"}` lowers a limit. |
 | `dry_run` | Counts matching calls without changing them. |
 | `ttl` | Time until the action stops, `1h` by default. Applying the rule again restarts it. |
@@ -241,8 +244,12 @@ preempting it, so they can slightly exceed the number of logical calls.
 Delete the rule to remove its actions; `DELETE .../probes` does not affect them.
 
 Actions stop when the rule is deleted, when `ttl` passes, and when OBI exits,
-including after a crash. The BPF program checks the expiry too, so it holds even if
-OBI hangs. OBI logs each action it attaches or removes.
+including after a crash. The expiry is also checked inside the process, so it holds
+even if OBI hangs. OBI logs each action it attaches or removes.
+
+### Go actions
+
+BPF programs change the registers that hold the arguments and results.
 
 OBI refuses an action when it cannot prove which registers to write:
 
@@ -261,7 +268,35 @@ whose memory cannot be read does not match, and the call runs unchanged.
 
 Changing registers requires Linux 6.18 or newer. Some vendor kernels disable it.
 Dry runs do not change registers and work on the kernels that support dynamic spans.
-Java and Node.js methods do not support actions.
+
+### Java and Node.js actions
+
+The agent that OBI injects for dynamic spans carries out these actions, so they work on
+every kernel that supports dynamic spans. OBI renews an action every 5 seconds. The agent
+stops it after 30 seconds without a renewal, so an action can outlive a crash of OBI by
+that long.
+
+For Java:
+
+- constants can be booleans, numbers, characters, `String`, and `BigDecimal`, with their
+  boxed types. Other types accept `zero`, which is null, or an argument of a compatible type;
+- `zero` is `0` or an empty string for the types above, even when they are boxed;
+- `skip.error` throws an `IllegalStateException`;
+- a null argument matches no condition, not even `not_equals`;
+- overloaded methods are refused, because their names are the same;
+- `returns: ["zero"]` on a method that returns a future gives the caller null, not a
+  completed future.
+
+For Node.js:
+
+- constants are JSON, such as `7`, `null`, or `{"ok":true}`. Text that is not valid JSON is a
+  string, and `zero` is `undefined`;
+- a condition or a replaced argument uses the type of the argument that was passed. When the
+  value does not fit that type, the call runs unchanged;
+- an `async` function returns a promise of the value, or one that rejects with `skip.error`.
+  A plain function that returns a promise returns the value itself;
+- the limits of dynamic spans apply: only CommonJS exports can be changed, and callers that
+  copied the function before the action was attached keep the original.
 
 To run the live tests on a supported kernel:
 
@@ -277,7 +312,7 @@ do by hand what an [agent](#ai-agents) does, or to see and undo what an agent di
 1. **Find** a function: choose a service, then search its functions.
 2. **Watch** its calls. The page shows how long each call takes and which values it
    carries. This adds a span rule that expires after 15 minutes.
-3. **Change** what it does, for Go functions. Click a value to target the calls that have
+3. **Change** what it does. Click a value to target the calls that have
    it, then skip those calls or replace an argument. A change always starts as a preview.
    Once you make it live, it stays at the top of every page with its **Undo** button.
 

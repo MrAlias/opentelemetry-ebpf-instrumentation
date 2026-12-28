@@ -14,6 +14,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -82,10 +83,10 @@ public final class DynamicControl {
           if (operation != 4 && (owner == null || !MessageDigest.isEqual(owner, session))) {
             throw new IllegalStateException("OBI dynamic session has changed");
           }
-          List<String> symbols = null;
+          List<String> strings = null;
           switch (operation) {
             case 1:
-              symbols = instrumentation.symbols();
+              strings = instrumentation.symbols();
               break;
             case 2:
               instrumentation.attach(readString(input), input.readLong());
@@ -99,16 +100,32 @@ public final class DynamicControl {
                 owner = session;
               }
               break;
+            case 5:
+              instrumentation.attachAction(readString(input), input.readLong(), readBytes(input));
+              break;
+            case 6:
+              instrumentation.detachAction(input.readLong());
+              break;
+            case 7:
+              long[] counts = instrumentation.renewAction(input.readLong());
+              strings = Arrays.asList(String.valueOf(counts[0]), String.valueOf(counts[1]));
+              break;
+            case 8:
+              strings = instrumentation.describe(readString(input));
+              break;
             default:
               throw new IllegalArgumentException("Unknown dynamic control operation");
           }
           output.writeByte(0);
-          if (symbols != null) {
-            output.writeInt(symbols.size());
-            for (String symbol : symbols) {
-              writeString(output, symbol);
+          if (strings != null) {
+            output.writeInt(strings.size());
+            for (String text : strings) {
+              writeString(output, text);
             }
           }
+        } catch (IllegalArgumentException error) {
+          output.writeByte(1);
+          writeString(output, String.valueOf(error.getMessage()));
         } catch (Exception error) {
           output.writeByte(1);
           writeString(output, error.toString());
@@ -123,13 +140,17 @@ public final class DynamicControl {
   }
 
   private static String readString(DataInputStream input) throws IOException {
+    return new String(readBytes(input), StandardCharsets.UTF_8);
+  }
+
+  private static byte[] readBytes(DataInputStream input) throws IOException {
     int length = input.readInt();
     if (length < 0 || length > 65536) {
       throw new IOException("Invalid string length");
     }
     byte[] bytes = new byte[length];
     input.readFully(bytes);
-    return new String(bytes, StandardCharsets.UTF_8);
+    return bytes;
   }
 
   private static void writeString(DataOutputStream output, String value) throws IOException {

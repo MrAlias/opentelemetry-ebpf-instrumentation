@@ -833,7 +833,7 @@ CustomSpanSpec defines one span. Exactly one target key inside `on:` is required
 
 ### DynamicActionSpec
 
-DynamicActionSpec changes how one Go function of a running process executes. Arguments are named arg0, arg1, ... like the attributes of a function span.
+DynamicActionSpec changes how one function of a running process executes. Arguments are named arg0, arg1, ... like the attributes of a function span.
 
 | Field | Type | Values | Description |
 |---|---|---|---|
@@ -899,6 +899,7 @@ CustomSpanTarget enumerates probe-target options. Exactly one of {USDTNoRet, USD
 
 | Field | Type | Values | Description |
 |---|---|---|---|
+| `error` | `string` |  | Makes the function fail with this message instead of returning. Only languages with exceptions support it. |
 | `returns` | `string`[] |  | Has one entry for each result of the function: a constant, the name of an argument to return unchanged, or "zero". |
 
 ### NumericRange

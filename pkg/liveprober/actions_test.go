@@ -164,7 +164,7 @@ func TestActionUnsupportedTarget(t *testing.T) {
 	m.allowActions = true
 	response := putRule(m, "a", actionRule)
 	require.Equal(t, http.StatusMultiStatus, response.Code)
-	require.Contains(t, response.Body.String(), "Go executables only")
+	require.Contains(t, response.Body.String(), "not supported for this process")
 }
 
 func TestActionConfigReloadKeepsDeadline(t *testing.T) {

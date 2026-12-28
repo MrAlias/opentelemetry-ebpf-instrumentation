@@ -44,6 +44,9 @@ func (*SymbolCache) ResolveLiveSignature(pid app.PID, function string) (config.D
 	if err := errors.Join(config.CheckDynamicActionFunction(function), requireRegisterABI(path, ef)); err != nil {
 		signature.ActionError = err.Error()
 	}
+	if err := CheckLiveActions(); err != nil {
+		signature.LiveError = err.Error()
+	}
 	return signature, nil
 }
 

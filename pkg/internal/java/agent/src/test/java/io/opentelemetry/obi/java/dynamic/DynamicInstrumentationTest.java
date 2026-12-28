@@ -21,17 +21,22 @@ class DynamicInstrumentationTest {
 
   @Test
   void advicePreservesApplicationBehaviorAndSdkContext() throws Exception {
-    runFixture(null);
+    runFixture(null, "testutil.DynamicProbeTarget");
+  }
+
+  @Test
+  void actionsChangeAndRestoreMethods() throws Exception {
+    runFixture(null, "testutil.DynamicActionTarget");
   }
 
   @Test
   void interoperatesWithOpenTelemetryJavaAgent() throws Exception {
     String agent = System.getenv("OBI_TEST_OTEL_AGENT_JAR");
     Assumptions.assumeTrue(agent != null, "set OBI_TEST_OTEL_AGENT_JAR for agent coexistence test");
-    runFixture(agent);
+    runFixture(agent, "testutil.AgentDynamicProbeTarget");
   }
 
-  private void runFixture(String otelAgent) throws Exception {
+  private void runFixture(String otelAgent, String fixture) throws Exception {
     File output = new File(directory, "output");
     List<String> command = new ArrayList<>();
     command.add(System.getProperty("java.home") + "/bin/java");
@@ -45,8 +50,7 @@ class DynamicInstrumentationTest {
         "-javaagent:" + System.getProperty("obi.agent.jar") + "=dynamicInstrumentation=true");
     command.add("-cp");
     command.add(System.getProperty("obi.test.classpath"));
-    command.add(
-        otelAgent == null ? "testutil.DynamicProbeTarget" : "testutil.AgentDynamicProbeTarget");
+    command.add(fixture);
     Process process =
         new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output).start();
     try {

@@ -124,7 +124,7 @@ func (t *DynamicTarget) ResolveLiveSymbols(pid app.PID, pattern string) ([]strin
 	}
 	names, cached := t.symbols.Get(pid, t.start, revision)
 	if !cached {
-		names, err = t.command(t.ctx, agentctl.List, "", 0)
+		names, err = t.Command(t.ctx, agentctl.Request{Operation: agentctl.List})
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +142,7 @@ func (t *DynamicTarget) ResolveLiveSymbols(pid app.PID, pattern string) ([]strin
 	return matched, nil
 }
 
-func (t *DynamicTarget) command(parent context.Context, operation byte, name string, cookie uint64) ([]string, error) {
+func (t *DynamicTarget) Command(parent context.Context, request agentctl.Request) ([]string, error) {
 	t.rpcMu.Lock()
 	defer t.rpcMu.Unlock()
 	start, err := procs.StartTime(t.pid)
@@ -158,12 +158,34 @@ func (t *DynamicTarget) command(parent context.Context, operation byte, name str
 	port, token := t.port, t.token
 	t.mu.Unlock()
 	if t.claimedToken != token {
-		if _, err := agentctl.Exchange(ctx, t.pid, port, token, t.session, agentctl.Claim, "", 0); err != nil {
+		if _, err := agentctl.Exchange(ctx, t.pid, port, token, t.session, agentctl.Request{Operation: agentctl.Claim}); err != nil {
 			return nil, err
 		}
 		t.claimedToken = token
 	}
-	return agentctl.Exchange(ctx, t.pid, port, token, t.session, operation, name, cookie)
+	return agentctl.Exchange(ctx, t.pid, port, token, t.session, request)
+}
+
+// AttachLiveAction changes how a function executes until the returned closer is
+// closed, the action expires, or OBI stops renewing it.
+func (t *DynamicTarget) AttachLiveAction(pid app.PID, action *config.DynamicActionSpec, expires time.Time) (io.Closer, error) {
+	if pid != t.pid {
+		return nil, errors.New("node target PID mismatch")
+	}
+	return agentctl.AttachAction(t.ctx, t, action, expires)
+}
+
+func (t *DynamicTarget) ResolveLiveSignature(pid app.PID, function string) (config.DynamicFunctionSignature, error) {
+	if pid != t.pid {
+		return config.DynamicFunctionSignature{}, errors.New("node target PID mismatch")
+	}
+	return agentctl.Describe(t.ctx, t, function)
+}
+
+// Gone reports whether the process exited, even if another one has its PID now.
+func (t *DynamicTarget) Gone() bool {
+	start, err := procs.StartTime(t.pid)
+	return errors.Is(err, os.ErrNotExist) || (err == nil && start != t.start)
 }
 
 func (t *DynamicTarget) AttachLiveSpan(pid app.PID, _ uint32, span *config.CustomSpanSpec, cookie uint64, id string, generation uint64) (io.Closer, error) {
@@ -186,12 +208,12 @@ func (t *DynamicTarget) AttachLiveSpan(pid app.PID, _ uint32, span *config.Custo
 	if err != nil {
 		return nil, err
 	}
-	if _, err := t.command(t.ctx, agentctl.Attach, name, cookie); err != nil {
+	if _, err := t.Command(t.ctx, agentctl.Request{Operation: agentctl.Attach, Name: name, Cookie: cookie}); err != nil {
 		_ = registration.Close()
 		rollback := context.WithoutCancel(t.ctx)
-		_, detachErr := t.command(rollback, agentctl.Detach, "", cookie)
+		_, detachErr := t.Command(rollback, agentctl.Request{Operation: agentctl.Detach, Cookie: cookie})
 		if prior != 0 {
-			_, restoreErr := t.command(rollback, agentctl.Attach, name, prior)
+			_, restoreErr := t.Command(rollback, agentctl.Request{Operation: agentctl.Attach, Name: name, Cookie: prior})
 			err = errors.Join(err, restoreErr)
 		}
 		return nil, errors.Join(err, detachErr)
@@ -216,8 +238,8 @@ func (p *nodeDynamicProbe) Invocations() (uint64, error) {
 func (p *nodeDynamicProbe) Close() error {
 	p.target.probesMu.Lock()
 	defer p.target.probesMu.Unlock()
-	_, remoteErr := p.target.command(context.WithoutCancel(p.target.ctx), agentctl.Detach, "", p.cookie)
-	if start, err := procs.StartTime(p.target.pid); errors.Is(err, os.ErrNotExist) || (err == nil && start != p.target.start) {
+	_, remoteErr := p.target.Command(context.WithoutCancel(p.target.ctx), agentctl.Request{Operation: agentctl.Detach, Cookie: p.cookie})
+	if p.target.Gone() {
 		remoteErr = nil
 	}
 	if remoteErr == nil && p.target.cookies[p.name] == p.cookie {

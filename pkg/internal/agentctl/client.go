@@ -23,10 +23,42 @@ const (
 	Attach
 	Detach
 	Claim
+	// Act attaches an action.
+	Act
+	DetachAction
+	RenewAction
+	DescribeFunction
 )
 
+// Request is one command. The operation determines which other fields are sent.
+type Request struct {
+	Operation  byte
+	Name       string
+	Cookie     uint64
+	Definition []byte
+}
+
+func (r *Request) encode(buffer *bytes.Buffer) {
+	buffer.WriteByte(r.Operation)
+	switch r.Operation {
+	case Attach, Act, DescribeFunction:
+		writeBytes(buffer, []byte(r.Name))
+	}
+	switch r.Operation {
+	case Attach, Detach, Act, DetachAction, RenewAction:
+		_ = binary.Write(buffer, binary.BigEndian, r.Cookie)
+	}
+	if r.Operation == Act {
+		writeBytes(buffer, r.Definition)
+	}
+}
+
+func (r *Request) returnsStrings() bool {
+	return r.Operation == List || r.Operation == RenewAction || r.Operation == DescribeFunction
+}
+
 // Exchange implements the private agent protocol used by Java and Node.js.
-func Exchange(ctx context.Context, pid app.PID, port uint32, token, session [16]byte, operation byte, method string, cookie uint64) ([]string, error) {
+func Exchange(ctx context.Context, pid app.PID, port uint32, token, session [16]byte, command Request) ([]string, error) {
 	if port == 0 || port > 65535 {
 		return nil, errors.New("dynamic agent is not ready")
 	}
@@ -49,14 +81,7 @@ func Exchange(ctx context.Context, pid app.PID, port uint32, token, session [16]
 	var request bytes.Buffer
 	request.Write(token[:])
 	request.Write(session[:])
-	request.WriteByte(operation)
-	if operation == Attach {
-		_ = binary.Write(&request, binary.BigEndian, uint32(len(method)))
-		request.WriteString(method)
-	}
-	if operation == Attach || operation == Detach {
-		_ = binary.Write(&request, binary.BigEndian, cookie)
-	}
+	command.encode(&request)
 	if _, err := io.Copy(connection, &request); err != nil {
 		return nil, err
 	}
@@ -71,7 +96,7 @@ func Exchange(ctx context.Context, pid app.PID, port uint32, token, session [16]
 		}
 		return nil, errors.New(message)
 	}
-	if operation != List {
+	if !command.returnsStrings() {
 		return nil, nil
 	}
 	var count uint32
@@ -94,7 +119,9 @@ func Exchange(ctx context.Context, pid app.PID, port uint32, token, session [16]
 		}
 		symbols = append(symbols, symbol)
 	}
-	slices.Sort(symbols)
+	if command.Operation == List {
+		slices.Sort(symbols)
+	}
 	return symbols, nil
 }
 

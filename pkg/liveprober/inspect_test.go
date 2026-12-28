@@ -34,7 +34,7 @@ func TestSignatureOverHTTP(t *testing.T) {
 	}
 	getJSON(t, m, selector+"&function=main.one", &got)
 	require.Len(t, got.Processes, 1)
-	require.Contains(t, got.Processes[0].Error, "only available for Go")
+	require.Contains(t, got.Processes[0].Error, "not available for this process")
 
 	require.NoError(t, m.RegisterTarget(123, 1, &describingTracer{}, nil))
 	getJSON(t, m, selector+"&function=main.one", &got)

@@ -121,6 +121,9 @@ func (s *actionSignature) compile(action *config.DynamicActionSpec) (*dynaction.
 		}
 	}
 	if action.Skip != nil {
+		if action.Skip.Error != "" {
+			return nil, errors.New("skip.error needs a language with exceptions, use skip.returns")
+		}
 		return definition, s.addReturns(definition, action.Skip.Returns)
 	}
 	for _, name := range slices.Sorted(maps.Keys(action.SetArgs)) {

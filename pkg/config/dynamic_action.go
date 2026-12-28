@@ -28,7 +28,7 @@ const (
 	DynamicActionLessThan    DynamicActionOperator = "less_than"
 )
 
-// DynamicActionSpec changes how one Go function of a running process executes.
+// DynamicActionSpec changes how one function of a running process executes.
 // Arguments are named arg0, arg1, ... like the attributes of a function span.
 type DynamicActionSpec struct {
 	Name string `yaml:"name"`
@@ -62,7 +62,11 @@ type DynamicActionCondition struct {
 type DynamicActionSkip struct {
 	// Returns has one entry for each result of the function: a constant, the name
 	// of an argument to return unchanged, or "zero".
-	Returns []string `yaml:"returns"`
+	Returns []string `yaml:"returns,omitempty"`
+
+	// Error makes the function fail with this message instead of returning. Only
+	// languages with exceptions support it.
+	Error string `yaml:"error,omitempty"`
 }
 
 var dynamicActionArg = regexp.MustCompile(`^arg\d+$`)
@@ -108,6 +112,9 @@ func (a *DynamicActionSpec) Validate() error {
 	if (a.Skip == nil) == (len(a.SetArgs) == 0) {
 		return errors.New("exactly one of skip and set_args is required")
 	}
+	if a.Skip != nil && a.Skip.Error != "" && len(a.Skip.Returns) != 0 {
+		return errors.New("skip: returns and error are mutually exclusive")
+	}
 	if a.TTL < 0 {
 		return errors.New("ttl must not be negative")
 	}
@@ -145,7 +152,13 @@ const (
 	DynamicValueInt    DynamicValueKind = "int"
 	DynamicValueUint   DynamicValueKind = "uint"
 	DynamicValueString DynamicValueKind = "string"
-	DynamicValueFloat  DynamicValueKind = "float"
+	// DynamicValueFloat is a floating-point type that actions neither read nor write.
+	DynamicValueFloat DynamicValueKind = "float"
+	// DynamicValueDecimal is a number that can have a fraction.
+	DynamicValueDecimal DynamicValueKind = "decimal"
+	// DynamicValueAny takes its type from each call. A constant is JSON, or a string
+	// when it is not valid JSON.
+	DynamicValueAny DynamicValueKind = "any"
 	// DynamicValueNilable is a type that an action can only set to nil.
 	DynamicValueNilable DynamicValueKind = "nilable"
 	// DynamicValueOpaque is a type that actions neither read nor write.
@@ -168,6 +181,11 @@ type DynamicFunctionSignature struct {
 	Source  string                 `json:"source,omitempty"`
 	Args    []DynamicFunctionValue `json:"args"`
 	Results []DynamicFunctionValue `json:"results"`
+	// CanFail reports whether skip.error works.
+	CanFail bool `json:"can_fail"`
+	// LiveError explains why actions on the function only work as dry runs. It is
+	// empty when they can go live.
+	LiveError string `json:"live_error,omitempty"`
 	// ActionError explains why actions cannot target the function. It is empty when they can.
 	ActionError string `json:"action_error,omitempty"`
 }

@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/obi/pkg/config"
 	ebpfcommon "go.opentelemetry.io/obi/pkg/ebpf/common"
 	"go.opentelemetry.io/obi/pkg/ebpf/ringbuf"
+	"go.opentelemetry.io/obi/pkg/internal/agentctl"
 )
 
 func TestJavaDynamicControlAndCatalog(t *testing.T) {
@@ -74,20 +75,20 @@ func TestJavaDynamicControlAndCatalog(t *testing.T) {
 				operations = append(operations, operation)
 				mu.Unlock()
 				switch operation {
-				case javaClaimSession, javaDetachMethod:
-					if operation == javaDetachMethod {
+				case agentctl.Claim, agentctl.Detach:
+					if operation == agentctl.Detach {
 						var cookie uint64
 						_ = binary.Read(conn, binary.BigEndian, &cookie)
 					}
 					_, _ = conn.Write([]byte{0})
-				case javaListMethods:
+				case agentctl.List:
 					_, _ = conn.Write([]byte{0})
 					_ = binary.Write(conn, binary.BigEndian, uint32(2))
 					for _, name := range []string{"sample.Handler.write", "sample.Handler.read"} {
 						_ = binary.Write(conn, binary.BigEndian, uint32(len(name)))
 						_, _ = io.WriteString(conn, name)
 					}
-				case javaAttachMethod:
+				case agentctl.Attach:
 					_, _ = readJavaString(conn)
 					var cookie uint64
 					_ = binary.Read(conn, binary.BigEndian, &cookie)
@@ -106,12 +107,12 @@ func TestJavaDynamicControlAndCatalog(t *testing.T) {
 	symbols, err = target.ResolveLiveSymbols(pid, "sample.Handler.read")
 	require.NoError(t, err)
 	require.Len(t, symbols, 1)
-	_, err = target.command(context.Background(), javaAttachMethod, symbols[0], 7)
+	_, err = target.Command(context.Background(), agentctl.Request{Operation: agentctl.Attach, Name: symbols[0], Cookie: 7})
 	require.EqualError(t, err, "retransformation failed")
-	_, err = target.command(context.Background(), javaDetachMethod, "", 7)
+	_, err = target.Command(context.Background(), agentctl.Request{Operation: agentctl.Detach, Cookie: 7})
 	require.NoError(t, err)
 	mu.Lock()
-	require.Equal(t, []byte{javaClaimSession, javaListMethods, javaAttachMethod, javaDetachMethod}, operations)
+	require.Equal(t, []byte{agentctl.Claim, agentctl.List, agentctl.Attach, agentctl.Detach}, operations)
 	mu.Unlock()
 	binary.LittleEndian.PutUint64(record[32:], 2)
 	require.NoError(t, registry.handleReady(&ringbuf.Record{RawSample: record}))
@@ -119,7 +120,7 @@ func TestJavaDynamicControlAndCatalog(t *testing.T) {
 	_, err = target.ResolveLiveSymbols(pid, "*")
 	require.NoError(t, err)
 	mu.Lock()
-	require.Equal(t, javaListMethods, operations[len(operations)-1])
+	require.Equal(t, agentctl.List, operations[len(operations)-1])
 	mu.Unlock()
 	registry.Remove(pid)
 	_, found := registry.symbols.get(javaSymbolIdentity{pid: pid, start: target.startTime, revision: 2})

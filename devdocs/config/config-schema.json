@@ -741,6 +741,10 @@
     },
     "DynamicActionSkip": {
       "properties": {
+        "error": {
+          "type": "string",
+          "description": "Makes the function fail with this message instead of returning. Only languages with exceptions support it."
+        },
         "returns": {
           "items": {
             "type": "string"
@@ -794,7 +798,7 @@
         }
       },
       "type": "object",
-      "description": "DynamicActionSpec changes how one Go function of a running process executes. Arguments are named arg0, arg1, ... like the attributes of a function span."
+      "description": "DynamicActionSpec changes how one function of a running process executes. Arguments are named arg0, arg1, ... like the attributes of a function span."
     },
     "DynamicInstrumentationConfig": {
       "properties": {

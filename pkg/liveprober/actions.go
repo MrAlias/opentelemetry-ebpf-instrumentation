@@ -134,7 +134,7 @@ func (m *Manager) applyActionLocked(rule string, pid int, action *config.Dynamic
 	}
 	tracer, ok := bound.tracer.(ActionTracer)
 	if !ok {
-		return fail(errors.New("actions support Go executables only"))
+		return fail(errors.New("actions are not supported for this process"))
 	}
 	link, err := tracer.AttachLiveAction(app.PID(pid), action, expires)
 	if err != nil {

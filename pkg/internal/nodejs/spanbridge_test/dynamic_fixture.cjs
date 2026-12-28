@@ -13,3 +13,5 @@ exports.Worker = class Worker {
   constructor(value) { this.value = value; }
   run(value) { return this.value + value; }
 };
+exports.discount = function discount(coupon, total) { return total * 0.8; };
+exports.fetchPrice = async function fetchPrice(id) { return 'price of ' + id; };

@@ -93,7 +93,7 @@ func (m *Manager) resolveSignature(ctx context.Context, query *symbolQuery, func
 	}
 	resolver, ok := query.resolver.(signatureResolver)
 	if !ok {
-		return config.DynamicFunctionSignature{}, errors.New("signatures are only available for Go functions")
+		return config.DynamicFunctionSignature{}, errors.New("signatures are not available for this process")
 	}
 	if err := m.checkIdentity(ctx, query); err != nil {
 		return config.DynamicFunctionSignature{}, err

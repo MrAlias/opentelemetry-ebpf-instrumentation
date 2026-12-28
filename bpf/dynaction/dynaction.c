@@ -23,13 +23,25 @@ enum action_operator {
     k_action_less_than = 3,
 };
 
+enum action_string_encoding {
+    k_action_string_registers = 0,  // pointer in reg, length in len_reg
+    k_action_string_terminated = 1, // pointer to a NUL terminated string in reg
+    k_action_string_indirect = 2,   // reg points to struct action_string_header
+};
+
+// The start of a libstdc++ std::string.
+struct action_string_header {
+    u64 data;
+    u64 len;
+};
+
 enum action_counter {
     k_action_counter_calls = 0,
     k_action_counter_matched = 1,
     k_action_counter_max = 2,
 };
 
-// Registers are identified by their position in the Go register ABI.
+// Registers are identified by their position in ACTION_REGISTERS.
 struct action_condition {
     u64 value;
     u64 string[k_action_string_words]; // zero padded
@@ -40,7 +52,7 @@ struct action_condition {
     u8 op;       // see enum action_operator
     u8 bitshift; // discards the undefined upper bits of narrow integers
     u8 is_signed;
-    u8 _pad;
+    u8 string_encoding; // see enum action_string_encoding
 };
 
 struct action_write {
@@ -65,6 +77,7 @@ struct dynamic_action {
 
 // Force the types into BTF so that bpf2go generates them.
 const enum action_operator *unused_operator __attribute__((unused));
+const enum action_string_encoding *unused_string_encoding __attribute__((unused));
 const enum action_counter *unused_counter __attribute__((unused));
 
 // Each action loads its own copy of this program. A constant definition lets the
@@ -85,6 +98,8 @@ static __always_inline void action_count(u32 counter) {
     }
 }
 
+// The first registers are in the order of the Go register ABI.
+//
 // The verifier accepts context accesses only at constant offsets, so register
 // positions select an instruction instead of computing an address.
 #if defined(__TARGET_ARCH_x86)
@@ -97,7 +112,8 @@ static __always_inline void action_count(u32 counter) {
     X(5, r8)                                                                                       \
     X(6, r9)                                                                                       \
     X(7, r10)                                                                                      \
-    X(8, r11)
+    X(8, r11)                                                                                      \
+    X(9, dx)
 #define ACTION_IP ip
 #elif defined(__TARGET_ARCH_arm64)
 #define ACTION_REGISTERS(X)                                                                        \
@@ -161,21 +177,47 @@ static __always_inline void action_write_reg(struct pt_regs *ctx, u8 reg, u64 va
     }
 }
 
+// Returns false when the string cannot be read.
+static __always_inline bool action_locate_string(struct pt_regs *ctx,
+                                                 const volatile struct action_condition *condition,
+                                                 struct action_string_header *string) {
+    string->data = action_read_reg(ctx, condition->reg);
+
+    switch (condition->string_encoding) {
+    case k_action_string_registers:
+        string->len = action_read_reg(ctx, condition->len_reg);
+        return true;
+    case k_action_string_terminated: {
+        char text[(k_action_string_words + 1) * sizeof(u64)];
+        const long size = bpf_probe_read_user_str(text, sizeof(text), (const void *)string->data);
+        if (size <= 0) {
+            return false;
+        }
+        string->len = size - 1;
+        return true;
+    }
+    case k_action_string_indirect:
+        return bpf_probe_read_user(string, sizeof(*string), (const void *)string->data) == 0;
+    default:
+        return false;
+    }
+}
+
 static __always_inline bool action_string_equals(struct pt_regs *ctx,
                                                  const volatile struct action_condition *condition,
                                                  bool *readable) {
     u64 string[k_action_string_words] = {};
     const u8 len = condition->string_len;
 
-    *readable = true;
-    if (action_read_reg(ctx, condition->len_reg) != len) {
+    struct action_string_header located = {};
+    *readable = action_locate_string(ctx, condition, &located);
+    if (!*readable || located.len != len) {
         return false;
     }
     if (len == 0) {
         return true;
     }
-    if (len > sizeof(string) ||
-        bpf_probe_read_user(string, len, (const void *)action_read_reg(ctx, condition->reg))) {
+    if (len > sizeof(string) || bpf_probe_read_user(string, len, (const void *)located.data)) {
         *readable = false;
         return false;
     }

@@ -43,13 +43,13 @@ The services run on Kubernetes, and one OBI pod per node observes the processes 
 
 const actionInstructions = `
 
-You can also contain a failure while a permanent fix is on its way, by changing how a Go function runs:
-1. Find the cause with spans first, and read the function's source when you have it. Check what its callers do with the values you would return. A skipped function also skips its side effects, such as writes or releasing a lock, and can report success but never return an error.
+You can also contain a failure while a permanent fix is on its way, by changing how a function runs:
+1. Find the cause with spans first, and read the function's source when you have it. Check what its callers do with the values you would return. A skipped function also skips its side effects, such as writes or releasing a lock, and its callers can mistake it for a success. When can_fail is true and a caller is known to handle errors, skip.error is more honest than a made-up value. An error that nothing catches can crash the whole process, so check that first.
 2. describe_function for the argument names, types and number of results, then preview_action with the narrowest condition that covers the failing calls. It changes nothing.
 3. After traffic, compare matched with calls in list_instrumentation.
 4. Before apply_action, tell the user what will change, for which calls, and what is lost, such as a discount that is not applied. Wait for their approval unless they have already told you to apply mitigations on your own.
 5. Measure the result with new traces. remove_instrumentation if it does not help.
-6. Finish with the permanent fix. An action only lasts until its time limit or until OBI stops, and does not reach pods on nodes that had none when it was created.`
+6. Finish with the permanent fix. An action only lasts until its time limit or until shortly after OBI stops, and does not reach pods on nodes that had none when it was created.`
 
 const troubleshootPrompt = `Troubleshoot this problem in a running service with OBI dynamic instrumentation: %s
 

@@ -26,6 +26,7 @@ type actionTracer struct {
 	expires        time.Time
 	calls, matched uint64
 	liveError      error
+	canFail        bool
 }
 
 type actionLink struct{ tracer *actionTracer }
@@ -45,12 +46,16 @@ func (t *actionTracer) AttachLiveAction(_ app.PID, action *config.DynamicActionS
 	return actionLink{t}, nil
 }
 
-func (*actionTracer) ResolveLiveSignature(_ app.PID, function string) (config.DynamicFunctionSignature, error) {
+func (t *actionTracer) ResolveLiveSignature(_ app.PID, function string) (config.DynamicFunctionSignature, error) {
 	if function != "main.applyCoupon" {
 		return config.DynamicFunctionSignature{}, errors.New("not found")
 	}
+	liveError := ""
+	if t.liveError != nil {
+		liveError = t.liveError.Error()
+	}
 	return config.DynamicFunctionSignature{
-		Source: "main.go:7", Args: []config.DynamicFunctionValue{{Name: "arg0", Parameter: "code", Type: "string", Kind: config.DynamicValueString}},
+		CanFail: t.canFail, LiveError: liveError, Source: "main.go:7", Args: []config.DynamicFunctionValue{{Name: "arg0", Parameter: "code", Type: "string", Kind: config.DynamicValueString}},
 		Results: []config.DynamicFunctionValue{{Name: "return0", Type: "int", Kind: config.DynamicValueInt}},
 	}, nil
 }
@@ -61,7 +66,6 @@ func startActionOBI(t *testing.T, allowed bool) (*actionTracer, *liveprober.Mana
 	cfg := config.DefaultDynamicInstrumentationConfig()
 	cfg.AllowActions = allowed
 	manager.Configure(cfg, fakeTracer{}, nil)
-	manager.SetLiveActionCheck(func() error { return nil })
 	tracer := &actionTracer{}
 	require.NoError(t, manager.RegisterTarget(os.Getpid(), 1, tracer, nil))
 	return tracer, manager, server
@@ -139,12 +143,31 @@ func TestDescribeFunction(t *testing.T) {
 }
 
 func TestPreviewWarnsWhenItCannotGoLive(t *testing.T) {
-	_, manager, obi := startActionOBI(t, true)
-	manager.SetLiveActionCheck(func() error { return errors.New("old kernel") })
+	tracer, _, obi := startActionOBI(t, true)
+	tracer.liveError = errors.New("old kernel")
 	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
 	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
 	require.Len(t, preview.CannotGoLive, 1)
 	require.Equal(t, "old kernel", preview.CannotGoLive[0].Error)
+}
+
+func TestActionThatFails(t *testing.T) {
+	tracer, _, obi := startActionOBI(t, true)
+	tracer.canFail, tracer.matched = true, 1
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	described := callToolOK[describeFunctionOutput](t, session, "describe_function", map[string]any{"service": selfSelector(), "function": "main.applyCoupon"})
+	require.True(t, described.Processes[0].Signature.CanFail)
+
+	request := bypassCoupon()
+	request["skip"] = map[string]any{"error": "coupons are unavailable"}
+	preview := callToolOK[actionOutput](t, session, "preview_action", request)
+	callToolOK[actionOutput](t, session, "apply_action", map[string]any{"rule_id": preview.RuleID})
+	require.False(t, tracer.attached.DryRun)
+	require.Equal(t, "coupons are unavailable", tracer.attached.Skip.Error)
+	require.Empty(t, tracer.attached.Skip.Returns)
+
+	request["skip"] = map[string]any{"error": "x", "returns": []string{"arg1"}}
+	require.True(t, callTool(t, session, "preview_action", request).IsError)
 }
 
 func TestApplyActionLeavesNothingBehindOnFailure(t *testing.T) {

@@ -26,7 +26,7 @@ import (
 var CheckLiveActions = sync.OnceValue(dynaction.CheckRegisterWrites)
 
 // ResolveLiveSignature describes a function to someone who writes a rule for it.
-func (*SymbolCache) ResolveLiveSignature(pid app.PID, function string) (config.DynamicFunctionSignature, error) {
+func (c *SymbolCache) ResolveLiveSignature(pid app.PID, function string) (config.DynamicFunctionSignature, error) {
 	path, _, err := resolveExePath(pid)
 	if err != nil {
 		return config.DynamicFunctionSignature{}, err
@@ -36,18 +36,60 @@ func (*SymbolCache) ResolveLiveSignature(pid app.PID, function string) (config.D
 		return config.DynamicFunctionSignature{}, err
 	}
 	defer ef.Close()
+	var signature config.DynamicFunctionSignature
 	if DetectFunctionLang(ef) != FunctionLangGo {
-		return config.DynamicFunctionSignature{}, errors.New("signatures are only available for Go functions")
-	}
-
-	signature := describeFunction(ef, function)
-	if err := errors.Join(config.CheckDynamicActionFunction(function), requireRegisterABI(path, ef)); err != nil {
-		signature.ActionError = err.Error()
+		if signature, err = c.describeNativeFunction(path, ef, function); err != nil {
+			return signature, err
+		}
+	} else if signature = describeFunction(ef, function); signature.ActionError == "" {
+		if err := errors.Join(config.CheckDynamicActionFunction(function), requireRegisterABI(path)); err != nil {
+			signature.ActionError = err.Error()
+		}
 	}
 	if err := CheckLiveActions(); err != nil {
 		signature.LiveError = err.Error()
 	}
 	return signature, nil
+}
+
+func (c *SymbolCache) describeNativeFunction(path string, ef *elf.File, function string) (config.DynamicFunctionSignature, error) {
+	signature := config.DynamicFunctionSignature{Args: []config.DynamicFunctionValue{}, Results: []config.DynamicFunctionValue{}}
+	symbols, err := c.symbols(path, ef)
+	if err != nil {
+		return signature, err
+	}
+	location, ok := symbols[function]
+	if !ok {
+		return signature, fmt.Errorf("function %q not found", function)
+	}
+	native, err := resolveNativeFunction(ef, function, location)
+	if err != nil {
+		signature.ActionError = err.Error()
+		return signature, nil
+	}
+	if native.refusal != nil {
+		signature.ActionError = native.refusal.Error()
+	}
+	signature.Source = native.source
+	signature.Args = describeNativeValues(native.args)
+	signature.Results = describeNativeValues(native.results)
+	nameValues(signature.Args, "arg")
+	nameValues(signature.Results, "return")
+	return signature, nil
+}
+
+func describeNativeValues(values []registerValue) []config.DynamicFunctionValue {
+	described := make([]config.DynamicFunctionValue, len(values))
+	for i := range values {
+		value := &values[i]
+		described[i] = config.DynamicFunctionValue{
+			Parameter: value.name, Type: value.typeName, Kind: valueKind(value.typ.Kind), Bits: int(8 * value.typ.Size),
+		}
+		if value.opaque != "" {
+			described[i].Kind = config.DynamicValueOpaque
+		}
+	}
+	return described
 }
 
 func (pt *ProcessTracer) ResolveLiveSignature(pid app.PID, function string) (config.DynamicFunctionSignature, error) {

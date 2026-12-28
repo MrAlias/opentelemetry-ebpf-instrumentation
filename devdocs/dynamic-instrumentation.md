@@ -162,7 +162,7 @@ accepts for it: `bool`, `int`, `uint`, `decimal`, `string`, `any` (JSON), `nilab
 the function, and `live_error` why they only work as dry runs. `can_fail` tells whether
 `skip.error` works.
 Methods can include their receiver as `arg0`: use the names as they are returned.
-Signatures of Go functions need debug information in the executable.
+Signatures of Go, C, C++, and Rust functions need debug information in the executable.
 
 List the latest calls of the functions that have spans, optionally for one `service`
 or `function`. Each entry has the 100 most recent and the 20 slowest calls since its
@@ -175,7 +175,7 @@ curl http://127.0.0.1:8089/v1/dynamic-instrumentation/calls
 ```
 
 `GET /v1/dynamic-instrumentation/capabilities` reports whether actions are `allowed`
-by the configuration, and whether Go actions can run `live` on this kernel or only as dry
+by the configuration, and whether Go, C, C++, and Rust actions can run `live` on this kernel or only as dry
 runs, with the `reason` when they cannot. `live_error` of a signature covers every language.
 
 Remove a specific function, or a glob of functions, from matching processes:
@@ -199,8 +199,8 @@ the named-function API above resolves addresses and return sites inside OBI.
 
 ## Actions
 
-An action changes how a function of a Go, Java, or Node.js process executes, to contain
-a failure while a fix rolls out. It can skip the function or replace its arguments, optionally only for
+An action changes how a function of a Go, C, C++, Rust, Java, or Node.js process executes,
+to contain a failure while a fix rolls out. It can skip the function or replace its arguments, optionally only for
 calls whose arguments match. The process is not restarted or patched on disk, and
 removing the action restores the original behavior on the next call.
 
@@ -235,7 +235,7 @@ endpoint, then apply it again without `dry_run`.
 | `function` | Exact symbol. Globs are not expanded. |
 | `when` | Up to four conditions that must all hold: `equals`, `not_equals`, `greater_than`, or `less_than`. Strings support the first two and are limited to 64 bytes. |
 | `skip.returns` | Returns to the caller without running the function. Needs one value for each result: a boolean or integer, the name of an argument to pass through, or `zero`. |
-| `skip.error` | Makes the function fail with this message instead of returning. Not available for Go. |
+| `skip.error` | Makes the function fail with this message instead of returning. Only for Java and Node.js. |
 | `set_args` | Runs the function with replaced arguments, using the same values. For example `{"arg0": "100"}` lowers a limit. |
 | `dry_run` | Counts matching calls without changing them. |
 | `ttl` | Time until the action stops, `1h` by default. Applying the rule again restarts it. |
@@ -279,6 +279,28 @@ whose memory cannot be read does not match, and the call runs unchanged.
 
 Changing registers requires Linux 6.18 or newer. Some vendor kernels disable it.
 Dry runs do not change registers and work on the kernels that support dynamic spans.
+
+### C, C++, and Rust actions
+
+These work like Go actions, with the same kernel requirement. OBI reads the signature and the
+registers from the DWARF debug information of the main executable, so build with `-g`, or
+`debug = true` in the Cargo profile. Functions of shared libraries cannot be changed. Symbols
+are the mangled names that the symbols endpoint lists.
+
+- Conditions on strings work for `char*`, `&str`, and references or pointers to the
+  `std::string` of libstdc++. `char*` strings are compared up to the first NUL.
+- `zero` is null for a C pointer or `char*`, `None` for an `Option<&T>`, and an empty `&str`.
+  References have no zero value.
+- Structs, C++ objects, and `Result` are passed in ways that OBI does not write. A function
+  that returns one cannot be skipped, but can still get other arguments. An argument that
+  follows a small struct cannot be used, because its register is not known.
+- A skipped function does not free the values it owns, so a Rust function that takes a
+  `String` leaks it.
+- OBI refuses functions that the compiler inlined, cloned, or gave another calling convention,
+  and functions that never return. It also refuses to replace an argument when GCC's
+  `-fipa-ra` optimization, on from `-O2`, lets callers rely on its register.
+- An optimizing compiler can use what it knows about a function in the same source file. When
+  a function always returns `true`, for example, its callers may ignore another value.
 
 ### Java and Node.js actions
 

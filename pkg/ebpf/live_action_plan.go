@@ -25,9 +25,21 @@ const wordBits = 64
 
 // registerValue is one argument or result and the integer registers that hold it.
 type registerValue struct {
-	typ   *gometa.Type
-	first int
-	words int
+	typ *gometa.Type
+	// registers are positions in the register table of the BPF program.
+	registers []uint8
+	// encoding tells how a string is passed.
+	encoding dynaction.StringEncoding
+	// The rest is only known for native functions.
+
+	name     string
+	typeName string
+	// opaque explains why the value cannot be used. It is empty when it can.
+	opaque string
+	// rejectsZero marks types for which 0 is not valid, such as references.
+	rejectsZero bool
+	// zero overrides what is written for a zero value.
+	zero []uint64
 }
 
 // actionSignature maps the arguments and results of a function to registers.
@@ -64,10 +76,18 @@ func assignRegisters(types []*gometa.Type, next int, arch gometa.Arch) ([]regist
 		if next+words > gometa.IntRegisterCount(arch) {
 			return nil, fmt.Errorf("%d is passed on the stack", i)
 		}
-		values = append(values, registerValue{typ: t, first: next, words: words})
+		values = append(values, registerValue{typ: t, registers: registerRange(next, words)})
 		next += words
 	}
 	return values, nil
+}
+
+func registerRange(first, count int) []uint8 {
+	registers := make([]uint8, count)
+	for i := range registers {
+		registers[i] = uint8(first + i)
+	}
+	return registers
 }
 
 // integerRegisters returns 0 for floating-point values, which use registers that
@@ -105,6 +125,9 @@ func (s *actionSignature) arg(name string) (registerValue, error) {
 	index, err := strconv.Atoi(strings.TrimPrefix(name, "arg"))
 	if err != nil || index >= len(s.args) {
 		return registerValue{}, fmt.Errorf("%s does not exist, the function has %d arguments", name, len(s.args))
+	}
+	if s.args[index].opaque != "" {
+		return registerValue{}, fmt.Errorf("%s cannot be used: %s", name, s.args[index].opaque)
 	}
 	return s.args[index], nil
 }
@@ -149,6 +172,9 @@ func (s *actionSignature) addReturns(definition *dynaction.Definition, returns [
 		return fmt.Errorf("skip.returns has %d values, the function has %d results", len(returns), len(s.results))
 	}
 	for i, value := range returns {
+		if s.results[i].opaque != "" {
+			return fmt.Errorf("the function cannot be skipped: %s", s.results[i].opaque)
+		}
 		if err := s.addWrite(definition, s.results[i], value); err != nil {
 			return fmt.Errorf("skip.returns[%d]: %w", i, err)
 		}
@@ -163,8 +189,11 @@ func (s *actionSignature) addCondition(definition *dynaction.Definition, conditi
 	}
 	operator := condition.Op.OrDefault()
 	compiled := &definition.Conditions[definition.ConditionCount]
-	compiled.Reg = uint8(arg.first)
 	compiled.Op = uint8(actionOperators[operator])
+
+	if len(arg.registers) != 0 {
+		compiled.Reg = arg.registers[0]
+	}
 
 	if arg.typ.Kind == gometa.String {
 		if operator != config.DynamicActionEquals && operator != config.DynamicActionNotEquals {
@@ -174,7 +203,10 @@ func (s *actionSignature) addCondition(definition *dynaction.Definition, conditi
 			return fmt.Errorf("strings are limited to %d bytes", config.DynamicActionMaxStringSize)
 		}
 		compiled.IsString = 1
-		compiled.LenReg = uint8(arg.first + 1)
+		compiled.StringEncoding = uint8(arg.encoding)
+		if arg.encoding == dynaction.BpfActionStringEncodingK_actionStringRegisters {
+			compiled.LenReg = arg.registers[1]
+		}
 		compiled.StringLen = uint8(len(condition.Value))
 		packString(compiled.String[:], condition.Value)
 		definition.ConditionCount++
@@ -211,7 +243,7 @@ func packString(words []uint64, value string) {
 }
 
 func (s *actionSignature) addWrite(definition *dynaction.Definition, target registerValue, value string) error {
-	if target.words == 0 {
+	if len(target.registers) == 0 {
 		return errors.New("floating-point registers cannot be written")
 	}
 	if config.IsDynamicActionArg(value) {
@@ -219,13 +251,13 @@ func (s *actionSignature) addWrite(definition *dynaction.Definition, target regi
 		if err != nil {
 			return err
 		}
-		if !sameType(source.typ, target.typ) {
+		if !sameType(&source, &target) {
 			return fmt.Errorf("%s has type %s, want %s", value, source.typ.Kind, target.typ.Kind)
 		}
-		for word := range target.words {
+		for word, register := range target.registers {
 			write := &definition.Writes[definition.WriteCount]
-			write.DstReg = uint8(target.first + word)
-			write.SrcReg = uint8(source.first + word)
+			write.DstReg = register
+			write.SrcReg = source.registers[word]
 			write.FromReg = 1
 			definition.WriteCount++
 		}
@@ -233,7 +265,11 @@ func (s *actionSignature) addWrite(definition *dynaction.Definition, target regi
 	}
 
 	constant := uint64(0)
-	isEmptyString := target.typ.Kind == gometa.String && value == ""
+	isEmptyString := target.typ.Kind == gometa.String && value == "" &&
+		target.encoding == dynaction.BpfActionStringEncodingK_actionStringRegisters
+	if (value == config.DynamicActionZero || isEmptyString) && target.rejectsZero {
+		return fmt.Errorf("type %s has no zero value", target.typeName)
+	}
 	if value != config.DynamicActionZero && !isEmptyString {
 		var err error
 		constant, err = parseConstant(target.typ, value)
@@ -241,19 +277,28 @@ func (s *actionSignature) addWrite(definition *dynaction.Definition, target regi
 			return err
 		}
 	}
-	for word := range target.words {
+	for word, register := range target.registers {
 		write := &definition.Writes[definition.WriteCount]
-		write.DstReg = uint8(target.first + word)
+		write.DstReg = register
 		write.Value = constant
+		if target.zero != nil {
+			write.Value = target.zero[word]
+		}
 		definition.WriteCount++
 	}
 	return nil
 }
 
-// sameType is limited to types whose values are interchangeable regardless of
-// what they point to: DWARF signatures do not retain that.
-func sameType(a, b *gometa.Type) bool {
-	return a.Kind == b.Kind && a.Size == b.Size && (isInteger(a.Kind) || a.Kind == gometa.Bool || a.Kind == gometa.String)
+// sameType is limited to types whose values are interchangeable. For pointers that
+// needs the name of the type, which DWARF signatures of Go functions do not retain.
+func sameType(a, b *registerValue) bool {
+	if a.typ.Kind != b.typ.Kind || a.typ.Size != b.typ.Size || a.encoding != b.encoding {
+		return false
+	}
+	if isInteger(a.typ.Kind) || a.typ.Kind == gometa.Bool {
+		return true
+	}
+	return a.typeName == b.typeName && (a.typeName != "" || a.typ.Kind == gometa.String)
 }
 
 func parseConstant(t *gometa.Type, value string) (uint64, error) {

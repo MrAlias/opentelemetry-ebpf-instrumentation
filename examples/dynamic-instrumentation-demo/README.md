@@ -1,10 +1,8 @@
 # OBI dynamic instrumentation demo
 
 This demo builds on the dynamic instrumentation API present at commit
-`3475b65f8943926dc07c14909e139c8dfd3ddc10`. It adds one read-only rule catalog
-endpoint so clients can retrieve the ownership and complete definitions OBI
-already retains in memory. Nginx serves static files and proxies same-origin
-requests directly to OBI and read-only requests to Tempo.
+`3475b65f8943926dc07c14909e139c8dfd3ddc10`. Nginx proxies requests to OBI, which
+serves the web interface, and read-only requests to Tempo.
 
 The primary scenario is intentionally deterministic. Most Go checkouts finish
 quickly, but requests using `FROG20` take about 900 ms longer. Every checkout is
@@ -60,25 +58,17 @@ The containers listen on `18080`, `18082`, and `18083`, while their host
 mappings use `18081`, `18084`, and `18085`. Keeping those ranges separate
 prevents Docker's port proxies from matching OBI's service selector.
 
-The UI is an instrumentation control plane over the existing OBI API. Its
-service inventory groups every process matching the configured selector, shows
-its detected language and all discovered functions, distinguishes available
-functions from active probes, and links every instrumented function to its
-actual owning rules. Selecting functions opens a contextual composer that can
-create a rule or safely add the selection to an existing API rule.
+The page is [OBI's own web interface](../../devdocs/dynamic-instrumentation.md#web-interface).
+To contain the slow coupon by hand:
 
-The function picker defaults to application scope so Go runtime and dependency
-symbols do not overwhelm the primary workflow. One integrated toolbar switches
-between application, dependency, runtime/internal, and complete catalogs, then
-refines that scope by instrumentation status or search. OBI currently returns
-flat symbol names, so this demo infers scope from language naming conventions;
-it does not remove or change the underlying symbol catalog.
-
-The Rules workspace lists definitions directly from OBI. API rules can be
-edited, duplicated, and deleted. Rules loaded from OBI configuration are visible
-with their ownership and attachment state but remain read-only. Trace
-investigation remains in Splunk APM or another telemetry backend rather than
-being duplicated in this control plane.
+1. Choose `coupon-checkout`, then `applyCoupon`, and click **Watch calls**. Some calls
+   take about 900 ms.
+2. Click a `FROG20` value in the list of calls to target them.
+3. Choose to return `subtotal`, and click **Preview**. The page counts the calls that
+   would change.
+4. Click **Make it live**. The red calls in the chart become fast, without the discount.
+   This step needs Linux 6.18 or newer.
+5. Click **Undo**. The next coupon is slow again.
 
 ## Prove the existing API before using the UI
 
@@ -139,9 +129,6 @@ curl --fail --silent --show-error \
   http://127.0.0.1:8090/obi/v1/dynamic-instrumentation/rules
 ```
 
-The browser does not persist a shadow copy of rule state. Reloading the page
-always reconstructs the inventory and ownership model from OBI.
-
 ## Validate the complete trace hierarchy
 
 Run the smoke target after starting the stack:
@@ -190,8 +177,8 @@ Kubernetes.
 
 In Splunk APM, filter for `coupon-checkout` in namespace `obi-dynamic-demo` and
 open a checkout trace. Its service chain includes `inventory-java` and
-`inventory-node`. The instrumentation UI manages what OBI attaches; use Splunk
-APM to inspect the resulting traces and diagnose application behavior.
+`inventory-node`. Use Splunk APM to
+inspect the traces and diagnose application behavior.
 
 ## Stop and reset
 
@@ -205,5 +192,6 @@ It only targets the demo service file; review its diff first if it contains work
 you intend to keep.
 
 This is a local demonstration, not a production deployment. The OBI API has no
-authentication, dynamic spans may capture argument values, and the containers
+authentication and can change how the services run (`allow_actions: true`), dynamic
+spans may capture argument values, and the containers
 run with privileges that should not be exposed beyond the demo host.

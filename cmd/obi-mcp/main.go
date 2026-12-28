@@ -1,7 +1,8 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Command obi-mcp lets AI agents drive OBI dynamic instrumentation over the Model Context Protocol.
+// Command obi-mcp lets AI agents drive OBI dynamic instrumentation over the Model Context Protocol,
+// and people through a web page.
 package main
 
 import (
@@ -30,16 +31,20 @@ func main() {
 }
 
 func run() error {
-	cfg, err := parseFlags(os.Args[1:])
-	if err != nil {
-		return err
-	}
-	server, err := obimcp.NewServer(cfg)
+	cfg, webAddress, err := parseFlags(os.Args[1:])
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if webAddress != "" {
+		fmt.Fprintf(os.Stderr, "obi-mcp: open http://%s\n", webAddress)
+		return obimcp.ServeWeb(ctx, cfg, webAddress)
+	}
+	server, err := obimcp.NewServer(cfg)
+	if err != nil {
+		return err
+	}
 	err = server.Run(ctx, &mcp.StdioTransport{})
 	if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 		return nil
@@ -47,14 +52,16 @@ func run() error {
 	return err
 }
 
-func parseFlags(arguments []string) (obimcp.Config, error) {
+// parseFlags also returns the address of the web interface, which is empty to serve MCP.
+func parseFlags(arguments []string) (obimcp.Config, string, error) {
 	var cfg obimcp.Config
 	var cluster obimcp.KubernetesConfig
 	flags := flag.NewFlagSet("obi-mcp", flag.ExitOnError)
 	obiURLs := flags.String("obi-url", "", "comma-separated base URLs of OBI dynamic instrumentation APIs (default "+defaultOBIURL+")")
 	flags.StringVar(&cfg.TempoURL, "tempo-url", "", "base URL of the Grafana Tempo query API; without it the trace tools need an OBI that this server installed")
 	flags.BoolVar(&cfg.IncludeValues, "include-values", false, "return captured function arguments and results, which can hold sensitive data")
-	flags.BoolVar(&cfg.AllowActions, "allow-actions", false, "let agents change how functions of a running service execute; OBI also needs dynamic_instrumentation.allow_actions")
+	flags.BoolVar(&cfg.AllowActions, "allow-actions", false, "change how functions of a running service execute; OBI also needs dynamic_instrumentation.allow_actions")
+	webAddress := flags.String("ui", "", "serve the web interface at this localhost address, such as 127.0.0.1:8088, instead of MCP")
 	useKubernetes := flags.Bool("kubernetes", false, "find OBI on every node of a Kubernetes cluster instead of using -obi-url")
 	flags.StringVar(&cluster.Context, "kube-context", "", "kubeconfig context (default the current context)")
 	flags.StringVar(&cluster.Namespace, "obi-namespace", "", "namespace of the OBI pods (default obi-mcp)")
@@ -62,22 +69,22 @@ func parseFlags(arguments []string) (obimcp.Config, error) {
 	flags.StringVar(&cluster.OBIImage, "obi-image", "", "OBI image to install; enables the install_obi and uninstall_obi tools")
 	flags.StringVar(&cluster.OTLPEndpoint, "otlp-endpoint", "", "OTLP gRPC endpoint for the traces of an installed OBI (default a temporary Tempo in the cluster)")
 	if err := flags.Parse(arguments); err != nil {
-		return cfg, err
+		return cfg, *webAddress, err
 	}
 
 	if *useKubernetes {
 		if *obiURLs != "" {
-			return cfg, errors.New("-kubernetes and -obi-url cannot be combined")
+			return cfg, *webAddress, errors.New("-kubernetes and -obi-url cannot be combined")
 		}
 		cfg.Kubernetes = &cluster
-		return cfg, nil
+		return cfg, *webAddress, nil
 	}
 	if cluster != (obimcp.KubernetesConfig{}) {
-		return cfg, errors.New("the cluster flags need -kubernetes")
+		return cfg, *webAddress, errors.New("the cluster flags need -kubernetes")
 	}
 	if *obiURLs == "" {
 		*obiURLs = defaultOBIURL
 	}
 	cfg.OBIURLs = strings.Split(*obiURLs, ",")
-	return cfg, nil
+	return cfg, *webAddress, nil
 }

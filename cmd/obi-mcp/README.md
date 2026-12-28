@@ -21,6 +21,7 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" \
 | --- | --- | --- |
 | `-obi-url` | `http://127.0.0.1:8089` | Comma-separated OBI API URLs. |
 | `-tempo-url` | none | Tempo query API. Without it the trace tools need an OBI from `install_obi`. |
+| `-ui` | none | Serve the [web interface](#web-interface) at this address instead of MCP. |
 | `-allow-actions` | `false` | Let the agent change how functions run. See [Actions](#actions). |
 | `-include-values` | `false` | Show captured function arguments and results to the agent. |
 
@@ -84,6 +85,23 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" -kubernetes \
 those objects, and to use `pods/portforward` in that namespace. To use an OBI that is
 already installed, set `-obi-namespace` and `-obi-selector`, and have it listen on port
 8089. Its API can listen on `127.0.0.1` only.
+
+## Web interface
+
+With `-ui`, the server shows
+[OBI's web interface](../../devdocs/dynamic-instrumentation.md#web-interface) instead of
+speaking MCP. You can work by hand on every node from one page, and see or undo what an
+agent did:
+
+```sh
+bin/obi-mcp -ui 127.0.0.1:8088 -kubernetes -kube-context staging \
+  -allow-actions -include-values
+```
+
+Then open <http://127.0.0.1:8088>. It also works with `-obi-url`. Without
+`-allow-actions` the page cannot change how functions run, and without `-include-values`
+it hides captured values. The page has no sign-in and uses your cluster access, so the
+address must be on localhost.
 
 ## Tools
 

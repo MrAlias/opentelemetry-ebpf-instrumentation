@@ -1,0 +1,97 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import * as model from "./static/model.js";
+
+const applyCoupon = {
+  args: [
+    { name: "arg0", parameter: "code", type: "string", kind: "string", bits: 128 },
+    { name: "arg1", parameter: "subtotal", type: "int64", kind: "int", bits: 64 },
+  ],
+  results: [{ name: "return0", type: "int64", kind: "int", bits: 64 }],
+};
+
+test("selectors follow the service across restarts", () => {
+  const checkout = { pid: 7, executable: "/checkout", metadata: { open_ports: "18080,56326" } };
+  assert.deepEqual(model.durableSelector([checkout]), [{ open_ports: "18080", exe_path: "/checkout" }]);
+  const pod = (name) => ({ pid: 1, metadata: { k8s_namespace: "shop", k8s_deployment_name: "checkout", k8s_replicaset_name: `checkout-${name}`, k8s_pod_name: `checkout-${name}-x`, open_ports: "80" } });
+  assert.deepEqual(model.durableSelector([pod("a"), pod("b")]), [{ k8s_namespace: "shop", k8s_deployment_name: "checkout" }]);
+  assert.equal(model.durableSelector([{ pid: 7, metadata: { open_ports: "50000" } }]), null);
+});
+
+test("services hide kernel threads and list observed processes first", () => {
+  const services = model.groupServices([
+    { pid: 2 }, { pid: 3, executable: "/usr/bin/bash" },
+    { pid: 4, executable: "/checkout", service_name: "checkout", service_namespace: "demo", language: "go", ready: true },
+    { pid: 5, executable: "/checkout", service_name: "checkout", service_namespace: "demo", language: "go", ready: false },
+  ]);
+  assert.deepEqual(services.map(({ key, processes }) => [key, processes.length]), [["demo/checkout", 2], ["/bash", 1]]);
+});
+
+test("own code is told apart from libraries", () => {
+  const own = (symbol) => model.isOwnCode(symbol, "go", "example.com/shop");
+  assert.ok(own("main.applyCoupon"));
+  assert.ok(own("example.com/shop/internal/coupon.(*Store).Find"));
+  assert.ok(!own("example.com/shopping.Find"));
+  assert.ok(!own("net/http.(*Client).Do"));
+  assert.deepEqual(model.splitSymbol("example.com/shop/internal/coupon.(*Store).Find", "go"), { group: "example.com/shop/internal/coupon", name: "(*Store).Find" });
+  assert.deepEqual(model.splitSymbol("main.Map[go.shape.int,a/b.C]", "go"), { group: "main", name: "Map[go.shape.int,a/b.C]" });
+  assert.deepEqual(model.splitSymbol("/app/catalog.cjs:exports.lookupStock", "nodejs"), { group: "/app/catalog.cjs", name: "lookupStock" });
+});
+
+test("conditions match like the kernel does", () => {
+  const values = { arg0: "FROG20", arg1: "10011", arg2: "1" };
+  const matches = (arg, op, value) => model.matchesConditions(values, [{ arg, op, value }]);
+  assert.ok(matches("arg0", "equals", "FROG20"));
+  assert.ok(!matches("arg0", "not_equals", "FROG20"));
+  assert.ok(matches("arg1", "greater_than", "9999"));
+  assert.ok(!matches("arg1", "less_than", "9999"));
+  assert.ok(matches("arg2", "equals", "true"));
+  assert.ok(!matches("arg9", "not_equals", "x"), "a value that was not captured never matches");
+  assert.ok(model.matchesConditions(values, []));
+});
+
+test("a draft becomes an action and back", () => {
+  const draft = { mode: "skip", when: [{ arg: "arg0", op: "equals", value: "FROG20" }], returns: { return0: { choice: "arg1" } }, setArgs: {} };
+  assert.deepEqual(model.draftProblems(draft, applyCoupon), {});
+  const action = model.draftAction(draft, applyCoupon, "main.applyCoupon", { name: "x", dryRun: true, ttl: "15m" });
+  assert.deepEqual(action.skip, { returns: ["arg1"] });
+  assert.deepEqual(model.actionDraft(action, applyCoupon), draft);
+  assert.equal(model.describeAction(action, applyCoupon), 'When code is "FROG20": skip and return subtotal');
+});
+
+test("incomplete and impossible drafts are refused", () => {
+  const draft = model.emptyDraft(applyCoupon);
+  assert.deepEqual(Object.keys(model.draftProblems(draft, applyCoupon)), ["return0"]);
+  draft.returns.return0 = { choice: "constant", value: "1.5" };
+  assert.ok(model.draftProblems(draft, applyCoupon).return0);
+  assert.ok(model.draftProblems({ ...draft, mode: "set_args" }, applyCoupon).setArgs);
+  assert.ok(model.validateValue("uint", 8, "256"));
+  assert.equal(model.validateValue("int", 64, "-9223372036854775808"), "");
+  assert.ok(model.validateValue("string", 128, "é".repeat(33)));
+});
+
+test("callers are warned about nil results", () => {
+  const signature = { args: [], results: [{ name: "return0", type: "*Order", kind: "nilable" }, { name: "return1", type: "error", kind: "nilable" }] };
+  const warnings = model.draftWarnings(model.emptyDraft(signature), signature).join("\n");
+  assert.match(warnings, /every call/);
+  assert.match(warnings, /can crash/);
+  assert.match(warnings, /believe that the call succeeded/);
+});
+
+test("the same rule on two nodes is one activity", () => {
+  const rule = (pid, matched) => ({
+    id: "mcp-1", origin: "api", editable: true, spans: [], probes: [],
+    actions: [{ name: "a", function: "main.f", skip: { returns: [] } }],
+    action_results: [{ pid, name: "a", function: "main.f", status: "attached", calls: 10, matched, service_name: "s" }],
+  });
+  const merged = model.mergeRules([{ instance: { base: "a" }, rules: [rule(1, 2)] }, { instance: { base: "b" }, rules: [rule(2, 3)] }]);
+  const [item] = model.activities(merged);
+  assert.equal(item.kind, "live");
+  assert.equal(item.matched, 5);
+  assert.equal(item.rule.instances.length, 2);
+  assert.equal(model.ruleOwner(item.rule), "AI agent");
+});

@@ -269,6 +269,33 @@ To run the live tests on a supported kernel:
 sudo go test -tags privileged_tests -run '^TestLiveAction' ./pkg/ebpf
 ```
 
+## Web interface
+
+OBI serves a page at the address of the API, such as <http://127.0.0.1:8089>. Use it to
+do by hand what an [agent](#ai-agents) does, or to see and undo what an agent did.
+
+1. **Find** a function: choose a service, then search its functions.
+2. **Watch** its calls. The page shows how long each call takes and which values it
+   carries. This adds a span rule that expires after 15 minutes.
+3. **Change** what it does, for Go functions. Click a value to target the calls that have
+   it, then skip those calls or replace an argument. A change always starts as a preview.
+   Once you make it live, it stays at the top of every page with its **Undo** button.
+
+The start page lists everything that runs, whoever started it. Rules from the configuration
+file are shown but can only be removed there.
+
+The page of an OBI covers the node it runs on. For a whole cluster, or several OBIs, run
+[`obi-mcp -ui`](../cmd/obi-mcp/README.md#web-interface) on your computer.
+
+The page has no sign-in, like the API, and shows captured arguments and results. Keep the
+address on `127.0.0.1` or a trusted network. OBI refuses requests that a web page of another
+site makes to the API.
+
+When several probes are on one function, the kernel runs the newest first. A span that is
+older than a live change therefore records the values the change wrote, and a skipped
+call can lack an argument. The page attaches its own span again after a change goes live, so
+its calls keep the original arguments.
+
 ## AI agents
 
 [`obi-mcp`](../cmd/obi-mcp/README.md) is an MCP server that lets an AI agent find

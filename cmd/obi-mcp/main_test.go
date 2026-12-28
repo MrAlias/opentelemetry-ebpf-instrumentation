@@ -10,17 +10,19 @@ import (
 )
 
 func TestParseFlags(t *testing.T) {
-	cfg, err := parseFlags(nil)
+	cfg, webAddress, err := parseFlags(nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{defaultOBIURL}, cfg.OBIURLs)
+	require.Empty(t, webAddress)
 
-	cfg, err = parseFlags([]string{"-kubernetes", "-obi-image", "obi:dev"})
+	cfg, webAddress, err = parseFlags([]string{"-kubernetes", "-obi-image", "obi:dev", "-ui", "127.0.0.1:8088"})
 	require.NoError(t, err)
 	require.Empty(t, cfg.OBIURLs)
+	require.Equal(t, "127.0.0.1:8088", webAddress)
 	require.Equal(t, "obi:dev", cfg.Kubernetes.OBIImage)
 
-	_, err = parseFlags([]string{"-kubernetes", "-obi-url", defaultOBIURL})
+	_, _, err = parseFlags([]string{"-kubernetes", "-obi-url", defaultOBIURL})
 	require.ErrorContains(t, err, "cannot be combined")
-	_, err = parseFlags([]string{"-obi-image", "obi:dev"})
+	_, _, err = parseFlags([]string{"-obi-image", "obi:dev"})
 	require.ErrorContains(t, err, "need -kubernetes")
 }

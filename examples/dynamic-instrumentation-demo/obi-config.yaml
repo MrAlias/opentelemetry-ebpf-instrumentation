@@ -32,6 +32,7 @@ nodejs:
 dynamic_instrumentation:
   enabled: true
   listen_address: 0.0.0.0:8089
+  allow_actions: true
   request_timeout: 10s
   rules: []
 

@@ -77,3 +77,12 @@ func TestOtherWebsitesCannotUseTheAPI(t *testing.T) {
 	require.Equal(t, http.StatusOK, send("same-origin"))
 	require.Equal(t, http.StatusOK, send(""), "clients other than browsers")
 }
+
+func TestWebInterfaceIsServed(t *testing.T) {
+	m, _ := dynamicManager(t)
+	response := httptest.NewRecorder()
+	m.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Header().Get("Content-Type"), "text/html")
+	require.Contains(t, response.Header().Get("Content-Security-Policy"), "script-src 'self'")
+}

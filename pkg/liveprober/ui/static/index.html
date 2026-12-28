@@ -1,0 +1,47 @@
+<!doctype html>
+<!-- Copyright The OpenTelemetry Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>OBI live instrumentation</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <button id="home" type="button" title="Show everything that is running"><strong>OBI</strong> Live instrumentation</button>
+    <span id="connection" role="status">Connecting…</span>
+  </header>
+  <section id="live" aria-label="Live changes" hidden></section>
+  <div id="problem" role="alert" hidden></div>
+  <main>
+    <nav id="services" aria-label="Services"></nav>
+    <section id="functions" aria-label="Functions" hidden>
+      <div id="function-search">
+        <button id="back" type="button">Services</button>
+        <h2 id="service-name"></h2>
+        <label for="search">Find a function</label>
+        <input id="search" type="search" placeholder="Name or package" autocomplete="off" spellcheck="false">
+        <label class="check"><input id="libraries" type="checkbox"> Include libraries and runtime</label>
+        <p id="function-count" role="status"></p>
+      </div>
+      <div id="function-list"></div>
+    </section>
+    <article id="detail">
+      <div id="overview"></div>
+      <div id="function" hidden>
+        <button id="back-to-functions" type="button">Functions</button>
+        <div id="title"></div>
+        <section id="watch" aria-label="Calls"></section>
+        <section id="change" aria-label="Change what it does"></section>
+      </div>
+    </article>
+  </main>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <noscript>This page needs JavaScript.</noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

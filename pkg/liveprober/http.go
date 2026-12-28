@@ -9,12 +9,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"go.opentelemetry.io/obi/pkg/liveprober/ui"
 )
 
 func (m *Manager) Handler() http.Handler {
 	mux := http.NewServeMux()
 	m.dynamicRoutes(mux)
 	m.inspectionRoutes(mux)
+	mux.Handle("GET /", ui.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})

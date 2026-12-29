@@ -21,12 +21,16 @@ const (
 	maxSinceMinutes     = 24 * 60
 	defaultSpanLimit    = 100
 	maxSpanLimit        = 500
+
+	// Many MCP clients give up on a tool call after 60 seconds.
+	maxTraceWait      = 50 * time.Second
+	traceWaitInterval = 3 * time.Second
 )
 
 func (s *service) addTraceTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "find_traces",
-		Description: "Search recent traces of a service, for a baseline or for evidence. New traces can take about a minute to become searchable, so search again before you conclude that there are none.",
+		Description: "Search recent traces of a service, newest first, for a baseline or for evidence. New traces can take about a minute to become searchable: to see the effect of a change, set started_after and wait_for_traces instead of searching repeatedly.",
 		Annotations: readOnly("Find traces"),
 	}, s.findTraces)
 	mcp.AddTool(server, &mcp.Tool{
@@ -36,22 +40,46 @@ func (s *service) addTraceTools(server *mcp.Server) {
 	}, s.getTrace)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "analyze_functions",
-		Description: "Measure instrumented functions across recent traces: duration, self time, errors and share of the enclosing request, largest share first. New traces can take about a minute to become searchable, so search again before you conclude that there are none.",
+		Description: "Measure instrumented functions across recent traces: duration, self time, errors and share of the enclosing request, largest share first. New traces can take about a minute to become searchable: after instrument, set started_after and wait_for_traces instead of calling this repeatedly.",
 		Annotations: readOnly("Analyze functions"),
 	}, s.analyze)
 }
 
+// traceWindow selects traces by age. It is part of the input of every tool that searches traces.
+type traceWindow struct {
+	SinceMinutes  int    `json:"since_minutes,omitempty" jsonschema:"how far back to search; 15 by default; ignored with started_after"`
+	StartedAfter  string `json:"started_after,omitempty" jsonschema:"only traces that started after this RFC 3339 time, such as active_since from instrument or apply_action"`
+	WaitForTraces int    `json:"wait_for_traces,omitempty" jsonschema:"wait up to 50 seconds until this many traces match; needs started_after"`
+}
+
+func (w *traceWindow) start(now time.Time) (time.Time, error) {
+	if w.StartedAfter == "" {
+		if w.WaitForTraces != 0 {
+			return time.Time{}, errors.New("wait_for_traces needs started_after, because older traces would end the wait")
+		}
+		since := boundedDefault(w.SinceMinutes, defaultSinceMinutes, maxSinceMinutes)
+		return now.Add(-time.Duration(since) * time.Minute), nil
+	}
+	start, err := time.Parse(time.RFC3339, w.StartedAfter)
+	if err != nil {
+		return time.Time{}, errors.New("started_after must be an RFC 3339 time, such as 2026-01-31T12:00:00Z")
+	}
+	return start, nil
+}
+
 type findTracesInput struct {
+	traceWindow
+
 	ServiceName   string  `json:"service_name" jsonschema:"OpenTelemetry service name from list_services"`
 	SpanName      string  `json:"span_name,omitempty" jsonschema:"exact span name; for an instrumented function this is its full name"`
 	MinDurationMS float64 `json:"min_duration_ms,omitempty" jsonschema:"only spans at least this long"`
 	ErrorsOnly    bool    `json:"errors_only,omitempty"`
-	SinceMinutes  int     `json:"since_minutes,omitempty" jsonschema:"how far back to search; 15 by default"`
 	Limit         int     `json:"limit,omitempty" jsonschema:"10 by default and at most 50"`
 }
 
 type findTracesOutput struct {
 	Traces []TraceSummary `json:"traces"`
+	Note   string         `json:"note,omitempty"`
 }
 
 func (i *findTracesInput) traceQL() string {
@@ -68,20 +96,46 @@ func (i *findTracesInput) traceQL() string {
 	return "{ " + strings.Join(conditions, " && ") + " }"
 }
 
-func sinceMinutes(minutes int) time.Duration {
-	return time.Duration(boundedDefault(minutes, defaultSinceMinutes, maxSinceMinutes)) * time.Minute
+// searchTraces also returns a note when it stopped waiting before it found enough traces.
+func (s *service) searchTraces(ctx context.Context, traceQL string, window *traceWindow, limit int) ([]TraceSummary, string, error) {
+	start, err := window.start(time.Now())
+	if err != nil {
+		return nil, "", err
+	}
+	query := searchQuery{traceQL: traceQL, start: start, limit: boundedDefault(limit, defaultTraceLimit, maxTraceLimit)}
+	wanted := min(window.WaitForTraces, query.limit)
+	traces, err := waitForTraces(ctx, wanted, maxTraceWait, traceWaitInterval, func() ([]TraceSummary, error) {
+		return s.tempo.search(ctx, query)
+	})
+	if err != nil || len(traces) >= wanted {
+		return traces, "", err
+	}
+	note := fmt.Sprintf("Only %d of %d traces were searchable after waiting %s. Call again with the same arguments, unless the service had no matching traffic.", len(traces), wanted, maxTraceWait)
+	return traces, note, nil
+}
+
+// waitForTraces repeats the search until it finds enough traces or the time is up.
+func waitForTraces(ctx context.Context, wanted int, limit, interval time.Duration, search func() ([]TraceSummary, error)) ([]TraceSummary, error) {
+	deadline := time.Now().Add(limit)
+	for {
+		traces, err := search()
+		if err != nil || len(traces) >= wanted || time.Now().Add(interval).After(deadline) {
+			return traces, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
 }
 
 func (s *service) findTraces(ctx context.Context, _ *mcp.CallToolRequest, input findTracesInput) (*mcp.CallToolResult, findTracesOutput, error) {
 	if input.ServiceName == "" {
 		return nil, findTracesOutput{}, errors.New("service_name is required")
 	}
-	traces, err := s.tempo.search(ctx, searchQuery{
-		traceQL: input.traceQL(),
-		since:   sinceMinutes(input.SinceMinutes),
-		limit:   boundedDefault(input.Limit, defaultTraceLimit, maxTraceLimit),
-	})
-	return nil, findTracesOutput{Traces: traces}, err
+	traces, note, err := s.searchTraces(ctx, input.traceQL(), &input.traceWindow, input.Limit)
+	return nil, findTracesOutput{Traces: traces, Note: note}, err
 }
 
 type getTraceInput struct {
@@ -107,9 +161,10 @@ func (s *service) getTrace(ctx context.Context, _ *mcp.CallToolRequest, input ge
 }
 
 type analyzeInput struct {
+	traceWindow
+
 	ServiceName  string   `json:"service_name" jsonschema:"OpenTelemetry service name from list_services"`
 	Functions    []string `json:"functions" jsonschema:"instrumented functions; 1 to 10"`
-	SinceMinutes int      `json:"since_minutes,omitempty" jsonschema:"how far back to look; 15 by default"`
 	MinRequestMS float64  `json:"min_request_ms,omitempty" jsonschema:"only traces where a span of the service took at least this long; use it to separate slow requests from normal ones"`
 	MaxTraces    int      `json:"max_traces,omitempty" jsonschema:"10 by default and at most 50"`
 }
@@ -119,6 +174,7 @@ type analyzeOutput struct {
 	Functions      []FunctionTiming `json:"functions"`
 	NotCalled      []string         `json:"functions_without_spans,omitempty" jsonschema:"not called in the analyzed traces, or not attached"`
 	TraceErrors    []string         `json:"trace_errors,omitempty"`
+	Note           string           `json:"note,omitempty"`
 }
 
 func (i *analyzeInput) traceQL() string {
@@ -143,14 +199,11 @@ func (s *service) analyze(ctx context.Context, _ *mcp.CallToolRequest, input ana
 	if input.ServiceName == "" || len(input.Functions) == 0 || len(input.Functions) > maxFunctionsPerRule {
 		return nil, output, fmt.Errorf("service_name and 1 to %d functions are required", maxFunctionsPerRule)
 	}
-	found, err := s.tempo.search(ctx, searchQuery{
-		traceQL: input.traceQL(),
-		since:   sinceMinutes(input.SinceMinutes),
-		limit:   boundedDefault(input.MaxTraces, defaultTraceLimit, maxTraceLimit),
-	})
+	found, note, err := s.searchTraces(ctx, input.traceQL(), &input.traceWindow, input.MaxTraces)
 	if err != nil {
 		return nil, output, err
 	}
+	output.Note = note
 	traces := make([]analyzedTrace, 0, len(found))
 	for _, summary := range found {
 		spans, err := s.tempo.trace(ctx, summary.TraceID)

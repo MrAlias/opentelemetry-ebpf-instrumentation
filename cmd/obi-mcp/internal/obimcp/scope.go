@@ -28,6 +28,12 @@ var (
 		"ch.qos.logback.", "com.fasterxml.", "com.google.", "io.grpc.", "io.netty.", "jakarta.", "kotlin.", "kotlinx.",
 		"okhttp3.", "okio.", "org.apache.", "org.eclipse.", "org.hibernate.", "org.jboss.", "org.slf4j.", "org.springframework.",
 	}
+	dotnetRuntimePrefixes    = []string{"System.", "Microsoft.", "OpenTelemetry."}
+	dotnetDependencyPrefixes = []string{
+		"Amazon.", "AutoMapper.", "Azure.", "Castle.", "Confluent.", "Dapper.", "FluentValidation.", "Google.", "Grpc.",
+		"MassTransit.", "MediatR.", "MongoDB.", "MySql.", "MySqlConnector.", "NLog.", "Newtonsoft.", "Npgsql.", "Polly.",
+		"RabbitMQ.", "Serilog.", "StackExchange.", "Swashbuckle.",
+	}
 )
 
 // nativeRuntimePrefixes are the mangled C++ and Rust standard libraries.
@@ -42,6 +48,8 @@ func functionScope(language, symbol string) string {
 		return goScope(symbol)
 	case "java":
 		return prefixScope(symbol, javaRuntimePrefixes, javaDependencyPrefixes)
+	case "dotnet":
+		return prefixScope(symbol, dotnetRuntimePrefixes, dotnetDependencyPrefixes)
 	case "nodejs":
 		return nodeScope(symbol)
 	case "cpp", "rust":

@@ -45,7 +45,7 @@ type KubernetesConfig struct {
 	ExternalTraces bool
 	// AllowActions lets an installed OBI change how functions execute.
 	AllowActions bool
-	// InterpreterAgents lets an installed OBI load an agent into Python and Ruby processes, which their spans and actions need.
+	// InterpreterAgents lets an installed OBI load an agent into Python, Ruby and .NET processes, which their spans and actions need.
 	InterpreterAgents bool
 }
 

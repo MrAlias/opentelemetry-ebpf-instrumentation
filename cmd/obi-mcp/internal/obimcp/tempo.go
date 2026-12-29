@@ -24,6 +24,12 @@ const (
 	redactedValue     = "[withheld]"
 	maxAttributeBytes = 256
 	otlpStatusError   = "STATUS_CODE_ERROR"
+
+	// Without this hint, Tempo returns the first traces that it finds instead of the newest.
+	mostRecentHint = " with (most_recent=true)"
+
+	// Tempo leaves out the last seconds, and fails when a search starts exactly where they begin.
+	emptyRangeError = "start must be before end"
 )
 
 var (
@@ -38,6 +44,8 @@ type TraceSummary struct {
 	RootName    string  `json:"root_name,omitempty"`
 	StartTime   string  `json:"start_time"`
 	DurationMS  float64 `json:"duration_ms"`
+
+	start time.Time
 }
 
 // Span is one span of a trace, listed depth first.
@@ -62,17 +70,25 @@ type tempoClient struct {
 
 type searchQuery struct {
 	traceQL string
-	since   time.Duration
+	start   time.Time
 	limit   int
 }
 
+// search returns the newest traces that started after query.start, newest first.
 func (c *tempoClient) search(ctx context.Context, query searchQuery) ([]TraceSummary, error) {
-	now := time.Now()
+	traces, err := c.searchFrom(ctx, query, query.start)
+	if err != nil && strings.Contains(err.Error(), emptyRangeError) {
+		return c.searchFrom(ctx, query, query.start.Add(-time.Second))
+	}
+	return traces, err
+}
+
+func (c *tempoClient) searchFrom(ctx context.Context, query searchQuery, start time.Time) ([]TraceSummary, error) {
 	values := url.Values{
-		"q":     {query.traceQL},
+		"q":     {query.traceQL + mostRecentHint},
 		"limit": {strconv.Itoa(query.limit)},
-		"start": {strconv.FormatInt(now.Add(-query.since).Unix(), 10)},
-		"end":   {strconv.FormatInt(now.Add(time.Minute).Unix(), 10)},
+		"start": {strconv.FormatInt(start.Unix(), 10)},
+		"end":   {strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)},
 	}
 	var response struct {
 		Traces []struct {
@@ -88,12 +104,18 @@ func (c *tempoClient) search(ctx context.Context, query searchQuery) ([]TraceSum
 	}
 	traces := make([]TraceSummary, 0, len(response.Traces))
 	for _, trace := range response.Traces {
-		start, _ := strconv.ParseInt(trace.StartTimeUnixNano, 10, 64)
+		nanoseconds, _ := strconv.ParseInt(trace.StartTimeUnixNano, 10, 64)
+		start := time.Unix(0, nanoseconds)
+		// Tempo compares whole seconds, and includes traces that were already running.
+		if start.Before(query.start) {
+			continue
+		}
 		traces = append(traces, TraceSummary{
 			TraceID: trace.TraceID, RootService: trace.RootServiceName, RootName: trace.RootTraceName,
-			StartTime: time.Unix(0, start).UTC().Format(time.RFC3339Nano), DurationMS: trace.DurationMS,
+			StartTime: start.UTC().Format(time.RFC3339Nano), DurationMS: trace.DurationMS, start: start,
 		})
 	}
+	slices.SortStableFunc(traces, func(a, b TraceSummary) int { return b.start.Compare(a.start) })
 	return traces, nil
 }
 

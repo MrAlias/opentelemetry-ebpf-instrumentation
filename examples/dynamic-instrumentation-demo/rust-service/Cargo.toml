@@ -1,0 +1,9 @@
+[package]
+name = "fraud"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+# OBI reads the arguments of functions from the debug information.
+debug = true

@@ -29,7 +29,7 @@ OBI instances do not forward rules to each other. Outside Kubernetes, list the U
 of every OBI that can run the service. The tools query all of them and report the
 ones that do not answer.
 
-To find functions of Python and Ruby services, and add spans or actions to them, OBI has to
+To find functions of Python, Ruby, and .NET services, and add spans or actions to them, OBI has to
 load an agent into those processes. This needs `dynamic_instrumentation.interpreter_agents: true`.
 Pass `-interpreter-agents` to have `install_obi` set it.
 
@@ -41,7 +41,8 @@ function, make it fail, or replace its arguments, optionally only for calls whos
 arguments match. It depends on the language what is possible, and the agent can look
 that up with `describe_function`.
 
-1. `preview_action` counts the calls it would change, without changing any.
+1. `preview_action` counts the calls it would change, without changing any. The agent can
+   narrow a preview in place, which starts the count again.
 2. `apply_action` makes that exact action live. It is refused until the preview has
    matched a call.
 3. `remove_instrumentation` restores the original behavior from the next call on.
@@ -79,7 +80,7 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" -kubernetes \
 | `-obi-selector` | `app.kubernetes.io/name=obi` | Labels of the OBI pods. |
 | `-obi-image` | none | OBI image. Offers the install and uninstall tools. |
 | `-profiler-image` | a pinned release | [eBPF profiler](../../devdocs/dynamic-instrumentation.md#cpu-profiles) to run next to OBI. Empty leaves it out. |
-| `-interpreter-agents` | `false` | Let an installed OBI load an agent into Python and Ruby processes. |
+| `-interpreter-agents` | `false` | Let an installed OBI load an agent into Python, Ruby, and .NET processes. |
 | `-otlp-endpoint` | none | OTLP gRPC endpoint for traces, instead of a temporary Tempo. |
 
 `install_obi` takes the namespaces to observe and creates a namespace with:
@@ -123,7 +124,7 @@ address must be on localhost.
 | `instrument` | Add spans to up to 10 functions for at most 60 minutes. |
 | `list_instrumentation` | Rules and the state of their probes. |
 | `remove_instrumentation` | Remove spans or an action that this server created. |
-| `find_traces` | Search recent traces of a service. |
+| `find_traces` | Search recent traces of a service, newest first, or wait for new ones. |
 | `get_trace` | Read one trace as a span tree. |
 | `analyze_functions` | Duration, self time, and share of the request per function. |
 
@@ -131,7 +132,7 @@ With `-allow-actions`:
 
 | Tool | Purpose |
 | --- | --- |
-| `preview_action` | Count the calls an action would change. |
+| `preview_action` | Count the calls an action would change, or replace an earlier preview. |
 | `apply_action` | Make a previewed action live, or extend a live one. |
 
 On Kubernetes:

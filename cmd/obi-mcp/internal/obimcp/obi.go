@@ -104,6 +104,7 @@ type Action struct {
 // ActionResult is the state of an action in one process.
 type ActionResult struct {
 	PID         int    `json:"pid"`
+	Function    string `json:"function,omitempty"`
 	ServiceName string `json:"service_name,omitempty"`
 	DryRun      bool   `json:"dry_run"`
 	Status      string `json:"status"`

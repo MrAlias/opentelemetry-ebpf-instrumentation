@@ -8,18 +8,32 @@ readonly RULE_ID="trace-chain-smoke-$$"
 readonly ATTEMPTS=30
 readonly TRACE_COUNT=3
 
+# Service, port, path, and function of each service that the checkout calls directly. A pattern
+# stands for the mangled names of C++ and Rust.
+readonly DIRECT_SERVICES='[
+    {"service": "tax-c", "port": "18086", "path": "/taxes", "function": "tax_cents"},
+    {"service": "shipping-cpp", "port": "18087", "path": "/quote", "function": "*quote_cents*"},
+    {"service": "fraud-rust", "port": "18088", "path": "/score", "function": "*risk_score*"},
+    {"service": "recommendations-python", "port": "18089", "path": "/recommendations", "function": "recommendations.recommend"},
+    {"service": "loyalty-ruby", "port": "18090", "path": "/points", "function": "Loyalty::Program#points"},
+    {"service": "delivery-dotnet", "port": "18091", "path": "/delivery", "function": "Shop.Delivery.DeliveryPlanner.EstimateDays"}
+]'
+
 tmpdir=""
-rule_created=false
+direct_spans='[]'
+declare -a created_rules=()
 
 log() {
     printf 'trace-chain-smoke: %s\n' "$*" >&2
 }
 
 cleanup() {
-    if [[ "$rule_created" == "true" ]]; then
+    local rule=""
+
+    for rule in "${created_rules[@]}"; do
         curl --silent --show-error --request DELETE \
-            "$OBI_BASE_URL/v1/dynamic-instrumentation/rules/$RULE_ID" >/dev/null || true
-    fi
+            "$OBI_BASE_URL/v1/dynamic-instrumentation/rules/$rule" >/dev/null || true
+    done
     if [[ -n "${tmpdir:-}" && -d "$tmpdir" ]]; then
         rm -rf -- "$tmpdir"
     fi
@@ -96,7 +110,7 @@ ensure_java_probes() {
             --data "$(jq -cn --argjson spans "$spans" \
                 '{service: [{open_ports: "18082"}], spans: $spans}')" \
             "$OBI_BASE_URL/v1/dynamic-instrumentation/rules/$RULE_ID" >/dev/null
-        rule_created=true
+        created_rules+=("$RULE_ID")
     fi
 
     probes="$(curl --fail --silent --show-error --get \
@@ -108,6 +122,52 @@ ensure_java_probes() {
     done
 }
 
+attached_span_name() {
+    local -r port="$1"
+    local -r function_name="${2//\*/}"
+
+    curl --fail --silent --show-error --get \
+        "$OBI_BASE_URL/v1/dynamic-instrumentation/probes" \
+        --data-urlencode "service=[{\"open_ports\":\"$port\"}]" |
+        jq -er --arg function_name "$function_name" \
+            '[.probes[] | select((.function | contains($function_name)) and .status == "attached")][0].span_name'
+}
+
+ensure_direct_probe() {
+    local -r service="$1"
+    local -r port="$(jq -r '.port' <<<"$service")"
+    local -r function_name="$(jq -r '.function' <<<"$service")"
+    local span_name=""
+    local attempt=0
+
+    if ! span_name="$(attached_span_name "$port" "$function_name")"; then
+        created_rules+=("$RULE_ID-$port")
+        curl --fail --silent --show-error --request PUT \
+            --header 'Content-Type: application/json' \
+            --data "$(jq -c '{service: [{open_ports: .port}],
+                spans: [{name: "smoke.\(.service)", on: {function_span: .function}}]}' <<<"$service")" \
+            "$OBI_BASE_URL/v1/dynamic-instrumentation/rules/$RULE_ID-$port" >/dev/null
+    fi
+    for ((attempt = 1; attempt <= ATTEMPTS; attempt += 1)); do
+        if span_name="$(attached_span_name "$port" "$function_name")"; then
+            direct_spans="$(jq -c --argjson service "$service" --arg span_name "$span_name" \
+                '. + [$service + {span: $span_name}]' <<<"$direct_spans")"
+            return 0
+        fi
+        sleep 1
+    done
+    log "no probe attached to $function_name on port $port"
+    return 1
+}
+
+ensure_direct_probes() {
+    local service=""
+
+    while IFS= read -r service; do
+        ensure_direct_probe "$service"
+    done < <(jq -c '.[]' <<<"$DIRECT_SERVICES")
+}
+
 validate_trace() {
     local -r trace_file="$1"
     local -r inventory_span="$2"
@@ -117,7 +177,8 @@ validate_trace() {
     jq -e \
         --arg inventory_span "$inventory_span" \
         --arg catalog_span "$catalog_span" \
-        --arg node_client_span "$node_client_span" '
+        --arg node_client_span "$node_client_span" \
+        --argjson direct_spans "$direct_spans" '
         [
           .batches[]
           | (.resource.attributes
@@ -148,6 +209,15 @@ validate_trace() {
             [$node_client, $catalog],
             [$java_client, $node_client],
             [$node_server, $java_client]
+          ] + [
+            $direct_spans[]
+            | one("coupon-checkout"; "GET \(.path)") as $client
+            | one(.service; "GET \(.path)") as $server
+            | one(.service; .span) as $function
+            # OBI adds this span between the two for some languages.
+            | .service as $service
+            | ([$spans[] | select(.service == $service and .name == "processing")][0] // $server) as $parent
+            | [$client, $go_processing], [$server, $client], [$function, $parent]
           ]
         | if all(.[]; .[0].parentSpanId == .[1].spanId) then true
           else error("one or more spans have the wrong direct parent")
@@ -203,6 +273,7 @@ main() {
         log "could not resolve all required Java probes"
         return 1
     fi
+    ensure_direct_probes
 
     for ((sequence = 1; sequence <= TRACE_COUNT; sequence += 1)); do
         verify_request "$sequence"

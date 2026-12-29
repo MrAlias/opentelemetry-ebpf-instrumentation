@@ -126,6 +126,46 @@ func TestActionLifecycle(t *testing.T) {
 	require.Nil(t, tracer.attached)
 }
 
+func TestPreviewReplacesEarlierPreview(t *testing.T) {
+	tracer, manager, obi := startActionOBI(t, true)
+	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
+	require.Empty(t, preview.ActiveSince)
+
+	narrower := bypassCoupon()
+	narrower["when"] = []map[string]any{{"arg": "arg0", "value": "FROG20"}, {"arg": "arg1", "value": "10261"}}
+	var refused *mcp.CallToolResult
+	for range 8 { // OBI itself decides by the order of the random IDs.
+		refused = callTool(t, session, "preview_action", narrower)
+		require.True(t, refused.IsError)
+		require.Contains(t, resultText(refused), preview.RuleID+" already previews an action")
+	}
+	require.Len(t, tracer.attached.When, 1)
+
+	narrower["rule_id"] = preview.RuleID
+	replaced := callToolOK[actionOutput](t, session, "preview_action", narrower)
+	require.Equal(t, preview.RuleID, replaced.RuleID)
+	require.Len(t, manager.ListActions(nil), 1)
+	require.Len(t, tracer.attached.When, 2)
+	require.True(t, tracer.attached.DryRun)
+
+	apply := map[string]any{"rule_id": preview.RuleID}
+	require.True(t, callTool(t, session, "apply_action", apply).IsError, "the new preview has not matched a call")
+	tracer.matched = 1
+	require.NotEmpty(t, callToolOK[actionOutput](t, session, "apply_action", apply).ActiveSince)
+
+	for _, ruleID := range []string{preview.RuleID, ""} {
+		narrower["rule_id"] = ruleID
+		refused = callTool(t, session, "preview_action", narrower)
+		require.True(t, refused.IsError)
+		require.Contains(t, resultText(refused), "is live")
+	}
+	require.False(t, tracer.attached.DryRun)
+
+	narrower["rule_id"] = "somebody-elses-rule"
+	require.True(t, callTool(t, session, "preview_action", narrower).IsError)
+}
+
 // brokenTracer lists functions that spans cannot attach to.
 type brokenTracer struct{ fakeTracer }
 

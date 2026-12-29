@@ -26,7 +26,7 @@ Workflow:
 2. find_traces to get a baseline of slow or failing requests, when a trace backend is configured.
 3. find_functions to pick at most a few candidates. Start with application code near the reported symptom.
 4. instrument with exact names from find_functions. A pending probe is still loading: poll list_instrumentation until it is attached before you rely on it.
-5. Wait for fresh traffic, then analyze_functions. Traces can take about a minute to become searchable. A function is a likely cause only when it dominates the request in several traces. Set min_request_ms so that normal requests do not dilute the slow ones. Callers include the time of what they call, so compare median_self_ms. Confirm with get_trace.
+5. analyze_functions, with started_after set to the active_since of instrument, and wait_for_traces. It waits for fresh traffic, which can take about a minute to become searchable. A function is a likely cause only when it dominates the request in several traces. Set min_request_ms so that normal requests do not dilute the slow ones. Callers include the time of what they call, so compare median_self_ms. Confirm with get_trace.
 6. If nothing stands out, instrument different candidates or go one level deeper.
 7. remove_instrumentation when done. Rules also expire on their own.
 
@@ -45,10 +45,10 @@ const actionInstructions = `
 
 You can also contain a failure while a permanent fix is on its way, by changing how a function runs.
 1. Find the cause with spans first, and read the function's source when you have it. Check what its callers do with the values you would return. A skipped function also skips its side effects, such as writes or releasing a lock, and its callers can mistake it for a success. When can_fail is true and a caller is known to handle errors, skip.error is more honest than a made-up value. An error that nothing catches can crash the whole process, so check that first.
-2. describe_function for the argument names, types and number of results, then preview_action with the narrowest condition that covers the failing calls. It changes nothing.
+2. describe_function for the argument names, types and number of results, then preview_action with the narrowest condition that covers the failing calls. It changes nothing. To try other conditions or values, call it again with the rule_id of that preview, which replaces it and counts from zero.
 3. After traffic, compare matched with calls in list_instrumentation.
 4. Before apply_action, tell the user what will change, for which calls, and what is lost, such as a discount that is not applied. Wait for their approval unless they have already told you to apply mitigations on your own.
-5. Measure the result with new traces. remove_instrumentation if it does not help.
+5. Measure the result with find_traces, with started_after set to the active_since of apply_action, and wait_for_traces. remove_instrumentation if it does not help.
 6. Finish with the permanent fix. An action only lasts until its time limit or until shortly after OBI stops, and does not reach pods on nodes that had none when it was created.`
 
 const troubleshootPrompt = `Troubleshoot this problem in a running service with OBI dynamic instrumentation: %s

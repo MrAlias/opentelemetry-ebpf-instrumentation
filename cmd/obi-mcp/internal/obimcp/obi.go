@@ -63,7 +63,11 @@ type processSymbols struct {
 	PID      int      `json:"pid"`
 	Language string   `json:"language"`
 	Symbols  []string `json:"symbols"`
-	Error    string   `json:"error"`
+	// Names are readable forms of the mangled symbols.
+	Names map[string]string `json:"names"`
+	// OwnSymbols are the ones of the application. It is nil when OBI cannot tell.
+	OwnSymbols []string `json:"own_symbols"`
+	Error      string   `json:"error"`
 }
 
 // Probe is the attachment state of one function in one process.

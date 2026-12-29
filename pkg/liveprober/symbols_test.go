@@ -194,3 +194,27 @@ func TestServiceNameFollowsLateMetadata(t *testing.T) {
 	service.UID.Name = "inventory"
 	require.Equal(t, "inventory", m.ListProcesses(nil)[0].ServiceName)
 }
+
+type describingResolver struct{ symbolResolverFunc }
+
+func (describingResolver) DescribeLiveSymbols(app.PID, []string) config.DynamicSymbolDetails {
+	return config.DynamicSymbolDetails{Names: map[string]string{"_ZN4shop3taxEl": "shop::tax"}, Own: []string{}}
+}
+
+func TestSymbolsIncludeNamesAndOwners(t *testing.T) {
+	m := New()
+	t.Cleanup(func() { require.NoError(t, m.Close()) })
+	m.identity = func(int) (processIdentity, error) { return processIdentity{startTime: 42}, nil }
+	m.Configure(config.DefaultDynamicInstrumentationConfig(), describingResolver{func(app.PID, string) ([]string, error) {
+		return []string{"_ZN4shop3taxEl"}, nil
+	}}, nil)
+	m.ObserveProcess(1, func(services.GlobDefinitionCriteria) bool { return true })
+	symbols := m.ListSymbols(t.Context(), services.GlobDefinitionCriteria{{}})
+	require.Len(t, symbols, 1)
+	require.Equal(t, "shop::tax", symbols[0].Names["_ZN4shop3taxEl"])
+	encoded, err := json.Marshal(symbols[0])
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"own_symbols":[]`)
+	require.Equal(t, "shop::tax", readableName("_ZN4shop3taxEl"))
+	require.Empty(t, readableName("main.applyCoupon"))
+}

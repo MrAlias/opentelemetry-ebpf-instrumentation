@@ -412,3 +412,19 @@ func TestAnalysisCountsRecursionOnce(t *testing.T) {
 	require.Equal(t, 2, timings[0].Calls)
 	require.InDelta(t, 0.5, timings[0].MedianShare, 0.001)
 }
+
+func TestCollectFunctionsUsesNamesAndOwnersFromOBI(t *testing.T) {
+	const own, library = "_RNvNtCslr51Ah69qsD_5fraud7scoring10risk_score", "_RNvCslr51Ah69qsD_5tokio4park"
+	process := &processSymbols{
+		PID: 1, Language: "rust", Symbols: []string{own, library},
+		Names: map[string]string{own: "fraud::scoring::risk_score", library: "tokio::park"}, OwnSymbols: []string{own},
+	}
+	matches, err := functionMatcher("::")
+	require.NoError(t, err)
+	found := map[string]*FunctionMatch{}
+	collectFunctions(process, matches, found)
+	require.Equal(t, map[string]*FunctionMatch{
+		own:     {Function: own, Name: "fraud::scoring::risk_score", Scope: scopeApplication, PIDs: []int{1}},
+		library: {Function: library, Name: "tokio::park", Scope: scopeDependency, PIDs: []int{1}},
+	}, found)
+}

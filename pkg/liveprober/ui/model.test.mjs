@@ -231,3 +231,22 @@ test("profiled .NET methods are found by the names that OBI lists", () => {
   }
   assert.equal(model.isOwnCode("Newtonsoft.Json.JsonConvert.SerializeObject", "dotnet", ""), false);
 });
+
+test("mangled functions show their readable names", () => {
+  const names = {
+    _R1: ["fraud::scoring::risk_score", "fraud::scoring", "risk_score"],
+    _R2: ["orders::main::{closure#0}", "orders", "main::{closure#0}"],
+    _R3: ["<orders::Order as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<bytes::BytesMut>>", "orders::Order as Serialize", "serialize::<&mut Serializer<BytesMut>>"],
+    _R4: ["<orders::pricing::Cart<orders::Order>>::copies", "orders::pricing::Cart<Order>", "copies"],
+    _Z5: ["shop::quote(int, std::string)", "shop", "quote(int, string)"],
+    _Z6: ["shop::Money::operator<", "shop::Money", "operator<"],
+  };
+  model.replaceNames(Object.fromEntries(Object.entries(names).map(([symbol, [name]]) => [symbol, name])));
+  for (const [symbol, [, group, name]] of Object.entries(names)) assert.deepEqual(model.splitSymbol(symbol, "rust"), { group, name });
+  model.learnNames({ _R1: "other" });
+  assert.equal(model.fullName("_R1"), "fraud::scoring::risk_score");
+  const functions = Object.keys(names).map((symbol) => ({ symbol, ...model.splitSymbol(symbol, "rust") }));
+  assert.deepEqual(model.searchSymbols(functions, "scoring::risk").map((item) => item.symbol), ["_R1"]);
+  assert.equal(model.isOwnCode("_R1", "rust", "", new Set(["_R1"])), true);
+  assert.equal(model.isOwnCode("_R2", "rust", "", new Set(["_R1"])), false);
+});

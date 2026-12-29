@@ -25,9 +25,11 @@ type ActionTracer interface {
 }
 
 type ActionResult struct {
-	PID              int       `json:"pid"`
-	Name             string    `json:"name"`
-	Function         string    `json:"function"`
+	PID      int    `json:"pid"`
+	Name     string `json:"name"`
+	Function string `json:"function"`
+	// FunctionName is a readable form of a mangled C++ or Rust function.
+	FunctionName     string    `json:"function_name,omitempty"`
 	ServiceName      string    `json:"service_name"`
 	ServiceNamespace string    `json:"service_namespace"`
 	Rule             string    `json:"rule"`
@@ -167,7 +169,7 @@ func (m *Manager) heldByOtherRuleLocked(key dynamicKey, rule string) bool {
 func (m *Manager) actionResultLocked(rule string, pid int, action *config.DynamicActionSpec) ActionResult {
 	service := m.serviceLocked(pid)
 	return ActionResult{
-		PID: pid, Name: action.Name, Function: action.Function, Rule: rule, DryRun: action.DryRun,
+		PID: pid, Name: action.Name, Function: action.Function, FunctionName: readableName(action.Function), Rule: rule, DryRun: action.DryRun,
 		ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace,
 	}
 }

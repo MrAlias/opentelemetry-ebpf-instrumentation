@@ -11,8 +11,11 @@ import (
 	"os"
 	"slices"
 
+	"github.com/ianlancetaylor/demangle"
+
 	"go.opentelemetry.io/obi/pkg/appolly/app"
 	"go.opentelemetry.io/obi/pkg/appolly/services"
+	"go.opentelemetry.io/obi/pkg/config"
 )
 
 type ProcessSymbols struct {
@@ -23,7 +26,12 @@ type ProcessSymbols struct {
 	// Module is the path of a Go executable's main module, which prefixes its own packages.
 	Module  string   `json:"module,omitempty"`
 	Symbols []string `json:"symbols"`
-	Error   string   `json:"error,omitempty"`
+	// Names are readable forms of the mangled symbols of C++ and Rust.
+	Names map[string]string `json:"names,omitempty"`
+	// OwnSymbols are the ones that do not come from a library or the runtime. It is set only
+	// for C, C++, and Rust.
+	OwnSymbols []string `json:"own_symbols,omitzero"`
+	Error      string   `json:"error,omitempty"`
 }
 
 type ProcessInfo struct {
@@ -44,10 +52,22 @@ type moduleResolver interface {
 	LiveModule(app.PID) string
 }
 
+type symbolDescriber interface {
+	DescribeLiveSymbols(app.PID, []string) config.DynamicSymbolDetails
+}
+
 type symbolQuery struct {
 	result   ProcessSymbols
 	resolver SymbolResolver
 	identity processIdentity
+}
+
+func readableName(symbol string) string {
+	name, err := demangle.ToString(symbol, demangle.NoParams, demangle.NoClones)
+	if err != nil || name == symbol {
+		return ""
+	}
+	return name
 }
 
 func (m *Manager) symbolQueries(criteria services.GlobDefinitionCriteria) []symbolQuery {
@@ -94,13 +114,17 @@ func (m *Manager) resolveSymbols(ctx context.Context, query symbolQuery) Process
 			if resolver, ok := query.resolver.(moduleResolver); ok {
 				result.Module = resolver.LiveModule(app.PID(result.PID))
 			}
+			if describer, ok := query.resolver.(symbolDescriber); ok && err == nil {
+				details := describer.DescribeLiveSymbols(app.PID(result.PID), result.Symbols)
+				result.Names, result.OwnSymbols = details.Names, details.Own
+			}
 		}
 	}
 	if err == nil {
 		err = m.checkIdentity(ctx, &query)
 	}
 	if err != nil {
-		result.Symbols = []string{}
+		result.Symbols, result.Names, result.OwnSymbols = []string{}, nil, nil
 		result.Error = err.Error()
 	}
 	return result

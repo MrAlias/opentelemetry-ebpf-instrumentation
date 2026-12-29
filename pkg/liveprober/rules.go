@@ -30,8 +30,10 @@ type SymbolResolver interface {
 type ProcessMatcher func(services.GlobDefinitionCriteria) bool
 
 type ProbeResult struct {
-	PID              int    `json:"pid"`
-	Function         string `json:"function"`
+	PID      int    `json:"pid"`
+	Function string `json:"function"`
+	// FunctionName is a readable form of a mangled C++ or Rust function.
+	FunctionName     string `json:"function_name,omitempty"`
 	SpanName         string `json:"span_name"`
 	ServiceName      string `json:"service_name"`
 	ServiceNamespace string `json:"service_namespace"`
@@ -541,7 +543,7 @@ func (m *Manager) reconcileLocked() error {
 func (m *Manager) resultLocked(pid int, function, name string) ProbeResult {
 	service := m.serviceLocked(pid)
 	return ProbeResult{
-		PID: pid, Function: function, SpanName: name,
+		PID: pid, Function: function, FunctionName: readableName(function), SpanName: name,
 		ServiceName: service.uid.Name, ServiceNamespace: service.uid.Namespace, Language: service.language,
 	}
 }

@@ -140,7 +140,15 @@ grouped by host PID and sorted by PID and symbol name:
 }
 ```
 
-Use a returned name directly in `on.function_span` or `on.function_noret`.
+C++ and Rust symbols are mangled. For these, `names` maps each symbol to a readable name, such as
+`fraud::scoring::risk_score`. For C, C++, and Rust, `own_symbols` lists the functions of the
+application itself, without libraries and the runtime. OBI tells them apart by the paths of their
+source files, which need debug information (`-g`, or `debug = true` in the Cargo profile). Without
+it, or with more than 128 MB of it, OBI goes by the names: a Rust function counts as the
+application's when its crate has a `main` function, so other crates of a workspace count as
+libraries.
+
+Use a symbol, not its readable name, in `on.function_span` or `on.function_noret`.
 Service name and namespace are empty until OBI assigns the process a service.
 HTTP 200 with `{"processes":[]}` means no discovered process matches the filter.
 Invalid or missing selectors return HTTP 400. If a process exits, changes its

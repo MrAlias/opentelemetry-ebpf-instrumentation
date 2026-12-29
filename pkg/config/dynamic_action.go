@@ -176,6 +176,15 @@ type DynamicFunctionValue struct {
 	Bits      int              `json:"bits"`
 }
 
+// DynamicSymbolDetails describes functions whose symbols do not tell who wrote them.
+type DynamicSymbolDetails struct {
+	// Names are readable forms of mangled symbols.
+	Names map[string]string
+	// Own are the functions of the application itself, without its libraries. It is nil when
+	// that is unknown.
+	Own []string
+}
+
 type DynamicFunctionSignature struct {
 	// Source is the file and line of the declaration, when the executable has debug information.
 	Source  string                 `json:"source,omitempty"`

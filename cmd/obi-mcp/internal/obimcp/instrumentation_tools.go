@@ -184,6 +184,7 @@ type findFunctionsInput struct {
 // FunctionMatch is a function name and the processes that contain it.
 type FunctionMatch struct {
 	Function string `json:"function"`
+	Name     string `json:"name,omitempty" jsonschema:"readable form of a mangled C++ or Rust name; other tools need function"`
 	Scope    string `json:"scope"`
 	PIDs     []int  `json:"pids"`
 }
@@ -243,13 +244,24 @@ func (s *service) findFunctions(ctx context.Context, _ *mcp.CallToolRequest, inp
 
 func collectFunctions(process *processSymbols, matches func(string) bool, found map[string]*FunctionMatch) {
 	language := inferLanguage(process)
+	own := make(map[string]bool, len(process.OwnSymbols))
+	for _, symbol := range process.OwnSymbols {
+		own[symbol] = true
+	}
 	for _, symbol := range process.Symbols {
-		if !matches(symbol) {
+		name := process.Names[symbol]
+		if !matches(symbol) && (name == "" || !matches(name)) {
 			continue
 		}
 		match := found[symbol]
 		if match == nil {
-			match = &FunctionMatch{Function: symbol, Scope: functionScope(language, symbol)}
+			match = &FunctionMatch{Function: symbol, Name: name, Scope: functionScope(language, symbol)}
+			switch {
+			case own[symbol]:
+				match.Scope = scopeApplication
+			case process.OwnSymbols != nil && match.Scope == scopeApplication:
+				match.Scope = scopeDependency
+			}
 			found[symbol] = match
 		}
 		match.PIDs = append(match.PIDs, process.PID)

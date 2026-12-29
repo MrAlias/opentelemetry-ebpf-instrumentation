@@ -109,6 +109,9 @@ async function loadProcesses() {
 async function loadRules() {
   const answers = await fromInstances(state.instances, (instance) => api.get(instance, "/rules"));
   state.rules = model.mergeRules(answers.map(({ instance, answer }) => ({ instance, rules: answer.rules })));
+  for (const { function: symbol, function_name: name } of state.rules.flatMap((rule) => [...rule.probes, ...rule.action_results])) {
+    if (name) model.learnNames({ [symbol]: name });
+  }
 }
 
 async function loadFunctions() {
@@ -121,8 +124,11 @@ async function loadFunctions() {
   const processes = answers.flatMap(({ answer }) => answer.processes);
   const module = processes.find((process) => process.module)?.module || "";
   const language = service.language || (module ? "go" : "");
+  for (const process of processes) model.replaceNames(process.names);
+  const own = processes.some((process) => process.own_symbols) ? new Set(processes.flatMap((process) => process.own_symbols || [])) : null;
   const symbols = [...new Set(processes.flatMap((process) => process.symbols))].sort();
-  state.functions = symbols.map((symbol) => ({ symbol, ...model.splitSymbol(symbol, language), own: model.isOwnCode(symbol, language, module) }));
+  state.functions = symbols.map((symbol) => ({ symbol, ...model.splitSymbol(symbol, language), own: model.isOwnCode(symbol, language, module, own) }));
+  if (own) state.functions.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
   state.functionsError = symbols.length ? "" : processes.find((process) => process.error)?.error || "OBI found no functions in this service.";
 }
 
@@ -397,7 +403,7 @@ function stopButton(item, label, message) {
 }
 
 const undoButton = (item) => (item.kind === "live"
-  ? stopButton(item, "Undo", `${item.function} behaves as before.`) : stopButton(item, "Discard", "Preview discarded."));
+  ? stopButton(item, "Undo", `${model.fullName(item.function)} behaves as before.`) : stopButton(item, "Discard", "Preview discarded."));
 const remaining = (item) => (item.expiresAt ? `${model.formatRemaining(Date.parse(item.expiresAt) - Date.now())} left` : "no time limit");
 
 // ---- Navigation
@@ -478,7 +484,7 @@ function drawLive() {
   render(byId("live"), items.map((item) => el("div", { class: "live-row" },
     el("button", { type: "button", class: "link", "data-focus": `open ${item.rule.key}`, onclick: () => openItem(item) },
       el("strong", {}, item.status === "attached" ? "Changed" : item.status === "error" ? "Problem" : "Starting"),
-      ` ${item.function}`),
+      ` ${model.fullName(item.function)}`),
     el("span", {}, describe(item)),
     el("span", { class: "count" }, item.error || `${item.matched.toLocaleString()} of ${plural(item.calls, "call")} changed`),
     el("span", { class: "count" }, remaining(item)),
@@ -565,9 +571,9 @@ function drawFunctions() {
     state.functionsError && el("p", { class: "muted" }, state.functionsError),
     !found.length && hidden > 0 && el("p", { class: "muted" }, `No match in the service's own code. ${plural(hidden, "function")} in libraries and the runtime are not searched.`),
     [...groups].map(([group, items]) => el("section", {},
-      group && el("h3", { title: group }, group),
+      group && el("h3", { title: group }, el("bdi", {}, group)),
       items.map((item) => el("button", {
-        type: "button", title: item.symbol, "data-focus": item.symbol, "aria-current": item.symbol === state.symbol && "true",
+        type: "button", title: model.fullName(item.symbol), "data-focus": item.symbol, "aria-current": item.symbol === state.symbol && "true",
         onclick: () => navigate(state.service, item.symbol),
       }, el("code", {}, item.name),
       marks.has(item.symbol) && el("span", { class: `mark ${markName(marks.get(item.symbol))}` }, markName(marks.get(item.symbol)))))))
@@ -617,7 +623,7 @@ function drawOverview() {
     el("div", { class: "table" }, el("table", {},
       el("thead", {}, el("tr", {}, ["Function or service", "What it does", "Status", "Started by", "Time", ""].map((name) => el("th", {}, name)))),
       el("tbody", {}, items.map((item) => el("tr", { class: item.kind },
-        el("td", {}, el("button", { type: "button", class: "link", "data-focus": `open ${item.rule.key} ${item.function}`, onclick: () => openItem(item) }, item.function ? el("code", {}, item.function) : serviceName(item)),
+        el("td", {}, el("button", { type: "button", class: "link", "data-focus": `open ${item.rule.key} ${item.function}`, onclick: () => openItem(item) }, item.function ? el("code", { title: item.function }, model.fullName(item.function)) : serviceName(item)),
           el("div", { class: "muted" }, item.services.map((key) => key.replace(/^\//, "")).join(", "))),
         el("td", {}, item.kind === "service" ? "OBI observes this service" : item.kind === "timing" ? "Times its functions" : item.kind === "watch" ? "Records calls as spans" : `${item.kind === "live" ? "" : "Preview. "}${describe(item)}`),
         el("td", {}, status(item)),
@@ -692,7 +698,7 @@ function drawCPU() {
     el("h2", {}, "What uses the CPU"),
     el("p", {}, `In the last ${Math.round(state.profile.seconds)} seconds this service kept ${percent(state.profile.load)} of one CPU busy.${state.libraries ? "" : " Work in libraries counts toward the function that called them."}`),
     el("div", { class: "table" }, el("table", {}, el("tbody", {}, ranked.slice(0, maxRanked).map((item) => el("tr", {},
-      el("td", {}, item.name ? el("code", { title: item.symbol || item.name }, item.name) : el("span", { class: "muted" }, other)),
+      el("td", {}, item.name ? el("code", { title: item.symbol ? model.fullName(item.symbol) : item.name }, item.name) : el("span", { class: "muted" }, other)),
       el("td", {}, el("div", { class: "share" }, el("progress", { max: 1, value: item.share, "aria-label": percent(item.share) }), el("span", { class: "count" }, percent(item.share)))),
       el("td", {}, item.symbol && el("button", { type: "button", "data-focus": `cpu ${item.symbol}`, "aria-label": `Open ${item.name}`, onclick: () => navigate(service.key, item.symbol) }, "Open"))))))));
 }
@@ -724,7 +730,7 @@ function ranking(run, service) {
         const clue = timing.slowValue(calls.get(item.function));
         const argument = clue && model.valueLabel(state.signatures.get(signatureKey(service, item.function))?.args.find((arg) => arg.name === clue.name) || clue);
         return el("tr", {},
-          el("td", {}, el("code", { title: item.function }, name)),
+          el("td", {}, el("code", { title: model.fullName(item.function) }, name)),
           el("td", {}, el("div", { class: "share" },
             el("progress", { max: 1, value: item.share, "aria-label": `${Math.round(item.share * 100)}% of the time` }),
             el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest)))), spentHow(calls.get(item.function))),
@@ -747,7 +753,7 @@ function drawTitle() {
   const list = (values) => values.map((value) => [value.parameter, value.type].filter(Boolean).join(" ")).join(", ");
   render(byId("title"),
     el("p", { class: "muted" }, [group, signature?.source].filter(Boolean).join(" · ")),
-    el("h1", {}, el("code", {}, name)),
+    el("h1", {}, el("code", { title: symbol }, name)),
     known && el("p", { class: "signature" }, el("code", {}, `(${list(signature.args)})${signature.results.length ? ` returns ${list(signature.results)}` : ""}`)));
 }
 

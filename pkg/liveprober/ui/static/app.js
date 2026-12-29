@@ -293,21 +293,27 @@ async function timeFunctions(service, functions) {
   state.timing = run;
   draw();
   const instances = instancesOf(service);
-  const put = () => fromInstances(instances, (instance) => api.putRule(instance, id, {
-    service: model.pidSelector(processesOn(service, instance)),
-    spans: functions.filter(({ symbol }) => !run.busy.has(symbol)).map(({ symbol, name }) => ({ name, on: { function_span: symbol } })),
-  }, "2m"));
+  const spans = model.spansFor(functions);
+  const put = async () => {
+    const outcomes = await Promise.allSettled(instances.map((instance) => api.putRule(instance, id, {
+      service: model.pidSelector(processesOn(service, instance)),
+      spans: spans.filter((span) => !run.busy.has(span.on.function_span)),
+    }, "2m")));
+    const answers = outcomes.flatMap(({ value }) => value || []);
+    if (!answers.length) throw outcomes[0]?.reason || new Error("The service is no longer running.");
+    return answers;
+  };
   try {
     const answers = await put();
-    if (!answers.length) throw new Error("OBI could not time the functions.");
-    const probes = answers.flatMap(({ answer }) => answer.probes || []);
+    const probes = answers.flatMap((answer) => answer.probes || []);
     const timed = new Set(probes.filter((probe) => probe.status !== "error").map((probe) => probe.function));
     run.failed = new Set(probes.map((probe) => probe.function).filter((name) => !timed.has(name))).size;
     if (probes.length && probes.every((probe) => probe.status === "error")) throw new Error(probes[0].error);
     Object.assign(run, { phase: "running", endsAt: Date.now() + timingSeconds * 1000 });
     while (!run.cancelled && Date.now() < run.endsAt) {
       await pause(timingInterval);
-      if (await readTimedCalls(run, service)) await put();
+      // Without the update, the busy functions only stay timed until the end.
+      if (await readTimedCalls(run, service)) await put().catch(() => {});
       drawTiming();
     }
     if (state.profile) {
@@ -363,8 +369,8 @@ function applyAction(service, symbol, action, message) {
     // The calls show whether the change helps.
     await loadRules();
     const watching = watchOf(service, symbol);
-    if (!watching && model.canWatch(service.language)) await startWatching(service, symbol);
-    else if (watching && !action.dry_run) await watchAhead(service, symbol, watching);
+    if (!watching) await startWatching(service, symbol);
+    else if (!action.dry_run) await watchAhead(service, symbol, watching);
   }, message);
 }
 
@@ -627,7 +633,7 @@ const timeable = () => model.searchSymbols((state.functions || []).filter((item)
 
 function drawTiming() {
   const service = selectedService();
-  byId("timing").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length || !model.canWatch(service.language);
+  byId("timing").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length;
   if (byId("timing").hidden) return;
   const run = state.timing?.service === service.key ? state.timing : null;
   const active = state.profile && timeable().length > maxTimed ? profile.activeFunctions(state.profile).filter(({ symbol }) => symbol !== "main.main").slice(0, maxTimed) : [];
@@ -758,12 +764,6 @@ function drawWatch() {
     render(byId("watch"), el("p", {}, "This service is not running, or OBI is still attaching to it. This page keeps looking."));
     return;
   }
-  if (!item && !model.canWatch(service.language)) {
-    render(byId("watch"),
-      el("h2", {}, "What is it doing?"),
-      el("p", {}, `OBI cannot show the calls of ${service.language === "ruby" ? "Ruby" : "Python"} functions yet. You can still change them: preview first, and the preview counts the calls that match.`));
-    return;
-  }
   if (!item) {
     render(byId("watch"),
       el("h2", {}, "What is it doing?"),
@@ -779,7 +779,7 @@ function drawWatch() {
   if (item.error || !observed?.count) {
     render(byId("watch"), heading, item.error
       ? el("p", { class: "error" }, item.error)
-      : el("p", {}, item.status === "attached" ? "Waiting for the first call. Calls appear a few seconds after they finish." : "Attaching to the service…"));
+      : el("p", {}, item.status === "attached" ? "Waiting for the first call. Calls appear a few seconds after they finish, or later when there are few." : "Attaching to the service…"));
     return;
   }
 

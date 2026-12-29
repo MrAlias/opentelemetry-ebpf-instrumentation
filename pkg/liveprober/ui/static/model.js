@@ -138,8 +138,12 @@ export function isOwnCode(symbol, language, module) {
   }
 }
 
-/** Python and Ruby functions can be changed, but OBI cannot add spans to them yet. */
-export const canWatch = (language) => language !== "python" && language !== "ruby";
+/** Spans for several functions. The spans of a rule need distinct names, so equal ones become full names. */
+export function spansFor(functions) {
+  const uses = new Map();
+  for (const { name } of functions) uses.set(name, (uses.get(name) || 0) + 1);
+  return functions.map(({ symbol, name }) => ({ name: uses.get(name) > 1 ? symbol : name, on: { function_span: symbol } }));
+}
 
 /** Orders matches in the function's own name before matches in its package. */
 export function searchSymbols(functions, query) {

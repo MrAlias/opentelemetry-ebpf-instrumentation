@@ -204,3 +204,9 @@ test("the share on the CPU is known only for enough measured time", () => {
   assert.equal(share([{ duration_ns: 900e6 }]), null);
   assert.equal(share([{ duration_ns: 1e6, cpu_ns: 0 }]), null);
 });
+
+test("spans of functions with the same name get distinct names", () => {
+  const functions = [{ symbol: "shop/a.New", name: "New" }, { symbol: "shop/b.New", name: "New" }, { symbol: "main.run", name: "run" }];
+  assert.deepEqual(model.spansFor(functions).map((span) => span.name), ["shop/a.New", "shop/b.New", "run"]);
+  assert.equal(model.spansFor(functions)[1].on.function_span, "shop/b.New");
+});

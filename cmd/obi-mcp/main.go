@@ -70,7 +70,7 @@ func parseFlags(arguments []string) (obimcp.Config, string, error) {
 	flags.StringVar(&cluster.ProfilerImage, "profiler-image", cluster.ProfilerImage, "OpenTelemetry eBPF profiler image that install_obi runs next to OBI to show CPU use; empty leaves it out")
 	flags.StringVar(&cluster.OBIImage, "obi-image", "", "OBI image to install; enables the install_obi and uninstall_obi tools")
 	flags.StringVar(&cluster.OTLPEndpoint, "otlp-endpoint", "", "OTLP gRPC endpoint for the traces of an installed OBI (default a temporary Tempo in the cluster)")
-	flags.BoolVar(&cluster.InterpreterAgents, "interpreter-agents", false, "let an installed OBI load an agent into Python and Ruby processes, which spans and actions on their functions need")
+	flags.BoolVar(&cluster.InterpreterAgents, "interpreter-agents", false, "let an installed OBI load an agent into Python, Ruby and .NET processes, which spans and actions on their functions need")
 	if err := flags.Parse(arguments); err != nil {
 		return cfg, *webAddress, err
 	}

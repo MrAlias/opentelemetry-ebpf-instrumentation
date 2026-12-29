@@ -13,10 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.opentelemetry.io/obi/pkg/appolly/app"
@@ -227,7 +230,7 @@ func startTempo(t *testing.T) *httptest.Server {
 			_, _ = io.WriteString(w, `{"traces":[]}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"traces":[{"traceID":"abc1","rootServiceName":"coupon-checkout","rootTraceName":"POST /checkout","startTimeUnixNano":"1000000000","durationMs":1000}]}`)
+		_, _ = io.WriteString(w, `{"traces":[{"traceID":"abc1","rootServiceName":"coupon-checkout","rootTraceName":"POST /checkout","startTimeUnixNano":"`+strconv.FormatInt(time.Now().UnixNano(), 10)+`","durationMs":1000}]}`)
 	})
 	mux.HandleFunc("GET /api/v2/traces/abc1", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(trace) })
 	server := httptest.NewServer(mux)
@@ -242,6 +245,12 @@ func TestTraceTools(t *testing.T) {
 
 	found := callToolOK[findTracesOutput](t, session, "find_traces", map[string]any{"service_name": "coupon-checkout"})
 	require.Equal(t, "abc1", found.Traces[0].TraceID)
+
+	waited := callToolOK[findTracesOutput](t, session, "find_traces", map[string]any{
+		"service_name": "coupon-checkout", "started_after": time.Now().Add(-time.Minute).Format(time.RFC3339), "wait_for_traces": 1,
+	})
+	require.Len(t, waited.Traces, 1)
+	require.Empty(t, waited.Note)
 
 	trace := callToolOK[getTraceOutput](t, session, "get_trace", map[string]any{"trace_id": "abc1"})
 	require.Equal(t, 4, trace.SpanCount)
@@ -264,6 +273,68 @@ func TestTraceTools(t *testing.T) {
 	require.InDelta(t, 50, analysis.Functions[0].MedianSelfMS, 0.001)
 	require.InDelta(t, 0.9, analysis.Functions[1].MedianShare, 0.001)
 	require.InDelta(t, 900, analysis.Functions[1].MedianSelfMS, 0.001)
+}
+
+func TestSearchReturnsNewestTracesFirst(t *testing.T) {
+	start := time.Unix(1000, 500)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "{ } with (most_recent=true)", r.URL.Query().Get("q"))
+		if r.URL.Query().Get("start") == "1000" {
+			http.Error(w, "http parameter start must be before end. received start=1000 end=1000", http.StatusBadRequest)
+			return
+		}
+		assert.Equal(t, "999", r.URL.Query().Get("start"))
+		_, _ = io.WriteString(w, `{"traces":[
+			{"traceID":"early","startTimeUnixNano":"1000000000499"},
+			{"traceID":"old","startTimeUnixNano":"1000000000500"},
+			{"traceID":"new","startTimeUnixNano":"1002000000000"}]}`)
+	}))
+	defer server.Close()
+	client := &tempoClient{base: server.URL, http: server.Client()}
+
+	traces, err := client.search(t.Context(), searchQuery{traceQL: "{ }", start: start, limit: 10})
+	require.NoError(t, err)
+	require.Len(t, traces, 2)
+	require.Equal(t, "new", traces[0].TraceID)
+	require.Equal(t, "old", traces[1].TraceID)
+}
+
+func TestWaitForTraces(t *testing.T) {
+	searches := 0
+	search := func() ([]TraceSummary, error) {
+		searches++
+		return make([]TraceSummary, searches), nil
+	}
+	traces, err := waitForTraces(t.Context(), 3, time.Minute, time.Millisecond, search)
+	require.NoError(t, err)
+	require.Len(t, traces, 3)
+
+	searches = 0
+	traces, err = waitForTraces(t.Context(), 0, time.Minute, time.Hour, search)
+	require.NoError(t, err)
+	require.Len(t, traces, 1, "a search that does not wait runs once")
+
+	searches = 0
+	traces, err = waitForTraces(t.Context(), 1000, 20*time.Millisecond, 10*time.Millisecond, search)
+	require.NoError(t, err)
+	require.NotEmpty(t, traces)
+	require.Less(t, len(traces), 1000)
+}
+
+func TestTraceWindow(t *testing.T) {
+	now := time.Date(2026, 1, 31, 12, 0, 0, 0, time.UTC)
+	start, err := (&traceWindow{}).start(now)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(-defaultSinceMinutes*time.Minute), start)
+
+	start, err = (&traceWindow{StartedAfter: "2026-01-31T11:59:30.5Z", SinceMinutes: 60, WaitForTraces: 3}).start(now)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(-29500*time.Millisecond), start)
+
+	_, err = (&traceWindow{WaitForTraces: 3}).start(now)
+	require.ErrorContains(t, err, "needs started_after")
+	_, err = (&traceWindow{StartedAfter: "noon"}).start(now)
+	require.ErrorContains(t, err, "RFC 3339")
 }
 
 func TestCapturedValuesAreOptIn(t *testing.T) {
@@ -308,6 +379,8 @@ func TestFunctionScope(t *testing.T) {
 		{"go", "github.com/acme/shop.Price", scopeDependency},
 		{"java", "demo.inventory.CatalogService.findProduct", scopeApplication},
 		{"java", "org.springframework.web.Filter.doFilter", scopeDependency},
+		{"dotnet", "Shop.Cart+Line.Total", scopeApplication},
+		{"dotnet", "Newtonsoft.Json.JsonConvert.SerializeObject", scopeDependency},
 		{"nodejs", "/app/node_modules/express/index.js:exports", scopeDependency},
 		{"nodejs", "/app/catalog.cjs:exports.find", scopeApplication},
 		{"cpp", "_ZNSt6vectorIiSaIiEE9push_backEOi", scopeRuntime},

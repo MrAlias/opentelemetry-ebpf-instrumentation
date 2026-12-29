@@ -101,7 +101,7 @@ func (s *service) addInstrumentationTools(server *mcp.Server) {
 	}, s.listServices)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "find_functions",
-		Description: "Search the functions of a running service that can be instrumented. Does not attach anything, except that OBI loads a small agent into a Python or Ruby process to list its functions, when it is allowed to. If only functions of the interpreter itself are listed, such as PyEval_EvalCode, then OBI runs without dynamic_instrumentation.interpreter_agents. C++ and Rust names are mangled, so search for a part of the name.",
+		Description: "Search the functions of a running service that can be instrumented. Does not attach anything, except that OBI loads a small agent into a Python, Ruby or .NET process to list its functions, when it is allowed to. If only functions of the interpreter or runtime itself are listed, such as PyEval_EvalCode, then OBI runs without dynamic_instrumentation.interpreter_agents. C++ and Rust names are mangled, so search for a part of the name.",
 		Annotations: readOnly("Find functions"),
 	}, s.findFunctions)
 	mcp.AddTool(server, &mcp.Tool{
@@ -307,10 +307,15 @@ type RuleInstance struct {
 }
 
 type instrumentOutput struct {
-	RuleID    string         `json:"rule_id"`
-	Rules     []RuleInstance `json:"rules"`
-	NextStep  string         `json:"next_step"`
-	OBIErrors []OBIError     `json:"obi_errors,omitempty"`
+	RuleID      string         `json:"rule_id"`
+	ActiveSince string         `json:"active_since" jsonschema:"pass it as started_after to see only traces from after this change"`
+	Rules       []RuleInstance `json:"rules"`
+	NextStep    string         `json:"next_step"`
+	OBIErrors   []OBIError     `json:"obi_errors,omitempty"`
+}
+
+func activeSince() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
 func (s *service) instrument(ctx context.Context, _ *mcp.CallToolRequest, input instrumentInput) (*mcp.CallToolResult, instrumentOutput, error) {
@@ -342,6 +347,7 @@ func (s *service) instrument(ctx context.Context, _ *mcp.CallToolRequest, input 
 	if err != nil {
 		return nil, output, err
 	}
+	output.ActiveSince = activeSince()
 	output.OBIErrors = slices.Concat(failed, applyFailed)
 	for _, result := range applied {
 		output.Rules = append(output.Rules, ruleInstance(result.client, &result.value))
@@ -452,7 +458,7 @@ func nextStep(rules []RuleInstance) string {
 	case pending:
 		return "Some probes are still loading. Poll list_instrumentation until they are attached."
 	default:
-		return "All probes are attached. Calls from now on produce spans."
+		return "All probes are attached. Calls from now on produce spans: call analyze_functions with started_after set to active_since, and wait_for_traces."
 	}
 }
 

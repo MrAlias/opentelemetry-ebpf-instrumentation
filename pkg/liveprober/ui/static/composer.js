@@ -81,6 +81,7 @@ function unavailable() {
   if (capability && !capability.allowed) {
     return el("p", {}, `Changing services is turned off. ${capability.reason?.includes("allow_actions") ? "Set dynamic_instrumentation.allow_actions to true in OBI's configuration and restart it." : capability.reason || ""}`);
   }
+  if (signature?.action_error?.includes("dynamic_instrumentation.")) return el("p", {}, `This function cannot be changed yet: ${signature.action_error}.`);
   if (signature?.action_error) return el("p", {}, `This function cannot be changed safely: ${signature.action_error}. Try the function that calls it.`);
   if (signatureError) return el("p", { class: "error" }, signatureError);
   return el("p", { class: "muted" }, "Reading its arguments…");

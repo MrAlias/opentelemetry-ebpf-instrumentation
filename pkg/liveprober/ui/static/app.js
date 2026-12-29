@@ -6,6 +6,7 @@ import { callChart } from "./chart.js";
 import { composer } from "./composer.js";
 import { byId, el, render } from "./dom.js";
 import * as model from "./model.js";
+import * as profile from "./profile.js";
 import * as timing from "./timing.js";
 
 const statusInterval = 2000;
@@ -20,6 +21,10 @@ const maxTimed = 100;
 /** Calls a second from which timing a function costs too much and shows too few whole requests. */
 const maxTimedRate = 1000;
 const maxRanked = 10;
+/** The profiler reports every 5 seconds, so the last calls get their CPU time later. */
+const profileDelay = 7000;
+/** Fewer samples say little about a function. */
+const minimumSamplesTime = 200e6;
 
 const state = {
   instances: [],
@@ -42,6 +47,8 @@ const state = {
   observed: null,
   calls: new Map(),
   callView: "recent",
+  /** What the selected service ran on the CPU, or null without a profiler. */
+  profile: null,
   /** The last measurement of where a service's requests spend their time. */
   timing: null,
   /** The condition to fill in once the form of the opened function is there. */
@@ -117,6 +124,16 @@ async function loadFunctions() {
   const symbols = [...new Set(processes.flatMap((process) => process.symbols))].sort();
   state.functions = symbols.map((symbol) => ({ symbol, ...model.splitSymbol(symbol, language), own: model.isOwnCode(symbol, language, module) }));
   state.functionsError = symbols.length ? "" : processes.find((process) => process.error)?.error || "OBI found no functions in this service.";
+}
+
+async function loadProfile() {
+  const service = selectedService();
+  if (!service?.ready || !state.functions) return;
+  const answers = await fromInstances(instancesOf(service), (instance) => (
+    api.get(instance, "/profile", { service: model.pidSelector(processesOn(service, instance)) })
+  ));
+  if (state.service !== service.key || !state.functions) return;
+  state.profile = profile.readProfile(answers.flatMap(({ answer }) => answer.processes || []), state.functions, service.language);
 }
 
 const signatureKey = (service, symbol) => `${service.key} ${symbol}`;
@@ -284,13 +301,18 @@ async function timeFunctions(service, functions) {
     const answers = await put();
     if (!answers.length) throw new Error("OBI could not time the functions.");
     const probes = answers.flatMap(({ answer }) => answer.probes || []);
-    run.failed = new Set(probes.filter((probe) => probe.status === "error").map((probe) => probe.function)).size;
+    const timed = new Set(probes.filter((probe) => probe.status !== "error").map((probe) => probe.function));
+    run.failed = new Set(probes.map((probe) => probe.function).filter((name) => !timed.has(name))).size;
     if (probes.length && probes.every((probe) => probe.status === "error")) throw new Error(probes[0].error);
     Object.assign(run, { phase: "running", endsAt: Date.now() + timingSeconds * 1000 });
     while (!run.cancelled && Date.now() < run.endsAt) {
       await pause(timingInterval);
       if (await readTimedCalls(run, service)) await put();
       drawTiming();
+    }
+    if (state.profile) {
+      await pause(profileDelay);
+      await readTimedCalls(run, service);
     }
   } catch (error) {
     run.error = error.message;
@@ -341,8 +363,8 @@ function applyAction(service, symbol, action, message) {
     // The calls show whether the change helps.
     await loadRules();
     const watching = watchOf(service, symbol);
-    if (!watching) await startWatching(service, symbol);
-    else if (!action.dry_run) await watchAhead(service, symbol, watching);
+    if (!watching && model.canWatch(service.language)) await startWatching(service, symbol);
+    else if (watching && !action.dry_run) await watchAhead(service, symbol, watching);
   }, message);
 }
 
@@ -391,7 +413,7 @@ function select(service, symbol) {
   const serviceChanged = service !== state.service;
   const symbolChanged = serviceChanged || symbol !== state.symbol;
   if (serviceChanged) {
-    Object.assign(state, { service, serviceReady: false, functions: null, functionsError: "", query: "" });
+    Object.assign(state, { service, serviceReady: false, profile: null, functions: null, functionsError: "", query: "" });
     byId("search").value = "";
   }
   if (symbolChanged) {
@@ -418,7 +440,7 @@ async function loadSelection() {
   const work = [];
   if (state.pendingFunctions) {
     state.pendingFunctions = false;
-    work.push(loadFunctions().catch((error) => { state.functionsError = error.message; }));
+    work.push(loadFunctions().then(loadProfile).catch((error) => { state.functionsError = error.message; }));
   }
   if (state.pendingSignature) {
     state.pendingSignature = false;
@@ -605,10 +627,11 @@ const timeable = () => model.searchSymbols((state.functions || []).filter((item)
 
 function drawTiming() {
   const service = selectedService();
-  byId("timing").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length;
+  byId("timing").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length || !model.canWatch(service.language);
   if (byId("timing").hidden) return;
   const run = state.timing?.service === service.key ? state.timing : null;
-  const functions = timeable();
+  const active = state.profile && timeable().length > maxTimed ? profile.activeFunctions(state.profile).filter(({ symbol }) => symbol !== "main.main").slice(0, maxTimed) : [];
+  const functions = active.length ? active : timeable();
   const running = state.timing && state.timing.phase !== "done";
   const start = (label) => el("button", {
     type: "button", class: run ? "" : "primary", "data-focus": "time", disabled: running || !functions.length || functions.length > maxTimed,
@@ -621,7 +644,7 @@ function drawTiming() {
     render(byId("timing"),
       el("h1", {}, "Where does the time go?"),
       el("p", {}, `Not sure which function to look at? OBI can time them for ${timingSeconds} seconds and show where the slow requests spend their time. This adds spans to your traces while it runs.`),
-      tooMany, start(`Time ${plural(functions.length, "function")}`));
+      tooMany, start(`Time ${active.length ? "the " : ""}${plural(functions.length, "function")}${active.length ? " that used the CPU lately" : ""}`));
     return;
   }
   if (run.phase !== "done") {
@@ -641,6 +664,34 @@ function drawTiming() {
   }
   render(byId("timing"), heading, tooMany, ...ranking(run, service));
 }
+
+/** Tells work from waiting, for calls that the profiler covered. */
+function spentHow(calls) {
+  const share = profile.cpuShare(calls, (call) => call.own);
+  if (share === null) return null;
+  return el("div", { class: "muted" }, share < 0.2 ? "mostly waiting" : share > 0.6 ? "mostly on the CPU" : `${Math.round(share * 100)}% on the CPU`);
+}
+
+function drawCPU() {
+  const service = selectedService();
+  byId("cpu").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length;
+  if (byId("cpu").hidden) return;
+  if (!state.profile) {
+    render(byId("cpu"), el("p", { class: "muted" }, "To also see what uses the CPU, run the OpenTelemetry eBPF profiler next to OBI and let it send its data there."));
+    return;
+  }
+  const ranked = profile.rankCPU(state.profile, state.libraries).filter((item) => item.share >= 0.005);
+  const other = state.libraries ? "Unknown" : "Not in these functions, such as the runtime";
+  render(byId("cpu"),
+    el("h2", {}, "What uses the CPU"),
+    el("p", {}, `In the last ${Math.round(state.profile.seconds)} seconds this service kept ${percent(state.profile.load)} of one CPU busy.${state.libraries ? "" : " Work in libraries counts toward the function that called them."}`),
+    el("div", { class: "table" }, el("table", {}, el("tbody", {}, ranked.slice(0, maxRanked).map((item) => el("tr", {},
+      el("td", {}, item.name ? el("code", { title: item.symbol || item.name }, item.name) : el("span", { class: "muted" }, other)),
+      el("td", {}, el("div", { class: "share" }, el("progress", { max: 1, value: item.share, "aria-label": percent(item.share) }), el("span", { class: "count" }, percent(item.share)))),
+      el("td", {}, item.symbol && el("button", { type: "button", "data-focus": `cpu ${item.symbol}`, "aria-label": `Open ${item.name}`, onclick: () => navigate(service.key, item.symbol) }, "Open"))))))));
+}
+
+const percent = (share) => `${share > 0 && share < 0.01 ? "<1" : Math.round(share * 100)}%`;
 
 function ranking(run, service) {
   const all = [...run.requests.values()];
@@ -670,7 +721,7 @@ function ranking(run, service) {
           el("td", {}, el("code", { title: item.function }, name)),
           el("td", {}, el("div", { class: "share" },
             el("progress", { max: 1, value: item.share, "aria-label": `${Math.round(item.share * 100)}% of the time` }),
-            el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest))))),
+            el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest)))), spentHow(calls.get(item.function))),
           el("td", { class: "count" }, Number(item.callsPerRequest.toPrecision(2)).toLocaleString()),
           el("td", {}, clue && [`${model.formatDuration(clue.typical)} when ${argument} is `, el("code", {}, clue.value === "" ? "empty" : clue.value), `, otherwise ${model.formatDuration(clue.otherwise)}`]),
           el("td", {}, el("button", {
@@ -707,6 +758,12 @@ function drawWatch() {
     render(byId("watch"), el("p", {}, "This service is not running, or OBI is still attaching to it. This page keeps looking."));
     return;
   }
+  if (!item && !model.canWatch(service.language)) {
+    render(byId("watch"),
+      el("h2", {}, "What is it doing?"),
+      el("p", {}, `OBI cannot show the calls of ${service.language === "ruby" ? "Ruby" : "Python"} functions yet. You can still change them: preview first, and the preview counts the calls that match.`));
+    return;
+  }
   if (!item) {
     render(byId("watch"),
       el("h2", {}, "What is it doing?"),
@@ -732,6 +789,7 @@ function drawWatch() {
   const calls = [...state.calls.values()];
   const durations = calls.map((call) => call.duration_ns);
   const conditions = composer.conditions();
+  const onCPU = profile.cpuShare(calls, (call) => call.duration_ns);
   const minutes = Math.max(1 / 60, (Date.now() - Math.max(observed.since, Date.now() - callWindow)) / 60000);
   const rows = observed[state.callView];
   const names = [...new Set(rows.flatMap((call) => Object.keys(call.values || {})))]
@@ -747,7 +805,9 @@ function drawWatch() {
     el("dl", { class: "figures" },
       figure("Calls a minute", Math.round(calls.length / minutes).toLocaleString()),
       figure("Typical", model.formatDuration(model.quantile(durations, 0.5))),
-      figure("Slowest 5%", model.formatDuration(model.quantile(durations, 0.95)))),
+      figure("Slowest 5%", model.formatDuration(model.quantile(durations, 0.95))),
+      onCPU !== null && figure("On the CPU", percent(onCPU))),
+    cpuNote(onCPU, symbol),
     callChart(calls, { conditions, since: observed.since, window: callWindow }),
     conditions.length > 0 && el("p", { class: "legend" }, `${matching.toLocaleString()} of the ${plural(calls.length, "call")} shown match your condition.`),
     el("div", { class: "tabs", role: "group", "aria-label": "Which calls" }, [["recent", "Latest"], ["slowest", "Slowest"]].map(([view, label]) => el("button", {
@@ -763,6 +823,17 @@ function drawWatch() {
         names.map((name) => el("td", {}, valueCell(call, name, canUse))),
         several && el("td", { class: "muted" }, `${call.node} ${call.pid}`)))))));
   byId("watch").querySelector(".calls").scrollTop = scrolled;
+}
+
+/** Says what a slow function does, as waiting and computing need different fixes. */
+function cpuNote(share, symbol) {
+  const work = state.profile && profile.rankCallees(state.profile, symbol);
+  const found = work?.total >= minimumSamplesTime ? work.callees.filter((callee) => callee.share >= 0.1).slice(0, 3) : [];
+  // Without calls into other functions there is nothing to look at next.
+  const callees = found.some(({ name }) => name) ? found : [];
+  if (share === null && !callees.length) return null;
+  const parts = callees.map(({ name, share: part }) => `${name || "its own code"} (${percent(part)})`).join(", ");
+  return el("p", {}, share !== null && share < 0.2 && "It mostly waits, for example for a timer, a lock, or the network. ", parts && `Its CPU time goes to ${parts}.`);
 }
 
 const figure = (label, value) => el("div", {}, el("dt", {}, label), el("dd", {}, value));
@@ -781,6 +852,7 @@ function draw() {
   drawServices();
   drawFunctions();
   drawTiming();
+  drawCPU();
   drawOverview();
   drawAdd();
   byId("function").hidden = !state.symbol;
@@ -829,10 +901,10 @@ byId("back").addEventListener("click", () => navigate(""));
 byId("back-to-functions").addEventListener("click", () => navigate(state.service));
 byId("search").addEventListener("input", (event) => { state.query = event.target.value; drawFunctions(); drawTiming(); });
 byId("process-search").addEventListener("input", (event) => { state.processQuery = event.target.value; drawAdd(); });
-byId("libraries").addEventListener("change", (event) => { state.libraries = event.target.checked; drawFunctions(); drawTiming(); });
+byId("libraries").addEventListener("change", (event) => { state.libraries = event.target.checked; drawFunctions(); drawTiming(); drawCPU(); });
 window.addEventListener("hashchange", readLocation);
 setInterval(() => { drawLive(); drawOverview(); }, 1000);
 
 readLocation();
-await poll(async () => { await loadProcesses(); state.problems.delete("page"); }, processInterval);
+await poll(async () => { await loadProcesses(); await loadProfile(); state.problems.delete("page"); }, processInterval);
 poll(async () => { await loadRules(); await Promise.all([loadCalls(), loadRunningSignatures()]); }, statusInterval);

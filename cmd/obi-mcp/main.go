@@ -55,7 +55,8 @@ func run() error {
 // parseFlags also returns the address of the web interface, which is empty to serve MCP.
 func parseFlags(arguments []string) (obimcp.Config, string, error) {
 	var cfg obimcp.Config
-	var cluster obimcp.KubernetesConfig
+	cluster := obimcp.KubernetesConfig{ProfilerImage: obimcp.DefaultProfilerImage}
+	clusterDefaults := cluster
 	flags := flag.NewFlagSet("obi-mcp", flag.ExitOnError)
 	obiURLs := flags.String("obi-url", "", "comma-separated base URLs of OBI dynamic instrumentation APIs (default "+defaultOBIURL+")")
 	flags.StringVar(&cfg.TempoURL, "tempo-url", "", "base URL of the Grafana Tempo query API; without it the trace tools need an OBI that this server installed")
@@ -66,6 +67,7 @@ func parseFlags(arguments []string) (obimcp.Config, string, error) {
 	flags.StringVar(&cluster.Context, "kube-context", "", "kubeconfig context (default the current context)")
 	flags.StringVar(&cluster.Namespace, "obi-namespace", "", "namespace of the OBI pods (default obi-mcp)")
 	flags.StringVar(&cluster.Selector, "obi-selector", "", "label selector of the OBI pods (default app.kubernetes.io/name=obi)")
+	flags.StringVar(&cluster.ProfilerImage, "profiler-image", cluster.ProfilerImage, "OpenTelemetry eBPF profiler image that install_obi runs next to OBI to show CPU use; empty leaves it out")
 	flags.StringVar(&cluster.OBIImage, "obi-image", "", "OBI image to install; enables the install_obi and uninstall_obi tools")
 	flags.StringVar(&cluster.OTLPEndpoint, "otlp-endpoint", "", "OTLP gRPC endpoint for the traces of an installed OBI (default a temporary Tempo in the cluster)")
 	if err := flags.Parse(arguments); err != nil {
@@ -79,7 +81,7 @@ func parseFlags(arguments []string) (obimcp.Config, string, error) {
 		cfg.Kubernetes = &cluster
 		return cfg, *webAddress, nil
 	}
-	if cluster != (obimcp.KubernetesConfig{}) {
+	if cluster != clusterDefaults {
 		return cfg, *webAddress, errors.New("the cluster flags need -kubernetes")
 	}
 	if *obiURLs == "" {

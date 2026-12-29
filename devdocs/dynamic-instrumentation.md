@@ -419,6 +419,39 @@ older than a live change therefore records the values the change wrote, and a sk
 call can lack an argument. The page attaches its own span again after a change goes live, so
 its calls keep the original arguments.
 
+## CPU profiles
+
+With the [OpenTelemetry eBPF profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler)
+on the same node, the page also shows which functions use the CPU, and whether a slow Go
+function computes or waits. The profiler sees every function without a span, so in a service
+with more than 100 functions it also chooses which ones to time. It cannot see functions
+that only wait.
+
+OBI receives profiles as OTLP over HTTP at `/v1development/profiles` on the API address. It
+needs no setting for that, and keeps the samples of the processes it observes for two minutes
+in memory. Configure the profiler like this:
+
+```yaml
+receivers:
+  profiling:
+    obi_process_ctx: true
+exporters:
+  otlp_http:
+    endpoint: http://127.0.0.1:8089
+service:
+  pipelines:
+    profiles:
+      receivers: [profiling]
+      exporters: [otlp_http]
+```
+
+`obi_process_ctx` links samples to spans, dynamic ones included. In containers, mount the
+host's `/sys/fs/bpf` into both OBI and the profiler, and run both in the host's PID namespace.
+
+`GET /v1/dynamic-instrumentation/profile` returns the sampled stacks of the processes that
+`service` selects. In the answer of `/calls`, `cpu_ns` is the time that a call of a Go function
+spent on the CPU, without the time in other spans inside it.
+
 ## AI agents
 
 [`obi-mcp`](../cmd/obi-mcp/README.md) is an MCP server that lets an AI agent find

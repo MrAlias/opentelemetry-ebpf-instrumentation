@@ -21,9 +21,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// DefaultProfilerImage is a release that reads the trace context that OBI shares.
+const DefaultProfilerImage = "otel/opentelemetry-collector-ebpf-profiler:0.167.0@sha256:03ac5a8e7efb99236b110e52327d5c3c43b789f3e67d7505fb7c0c68f15bc7d1"
+
 const (
 	obiName   = "obi"
 	tempoName = "tempo"
+
+	profilerName       = "profiler"
+	profilerConfigFile = "profiler.yaml"
+	bpfVolume          = "bpf"
+	bpfPath            = "/sys/fs/bpf"
 
 	nameLabel      = "app.kubernetes.io/name"
 	managedByLabel = "app.kubernetes.io/managed-by"
@@ -96,12 +104,18 @@ func (k *kubeCluster) obiObjects(namespaces []string) ([]client.Object, error) {
 		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0))},
 		VolumeMounts:    []corev1.VolumeMount{{Name: "config", MountPath: configMountPath}},
 	}}
+	configMap := k.configMap(obiName, config)
+	if k.cfg.ProfilerImage != "" {
+		if err := k.addProfiler(&template.Spec, configMap); err != nil {
+			return nil, err
+		}
+	}
 	return []client.Object{
 		&corev1.ServiceAccount{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
 			ObjectMeta: k.namespacedMeta(obiName),
 		},
-		k.configMap(obiName, config),
+		configMap,
 		&appsv1.DaemonSet{
 			TypeMeta:   metav1.TypeMeta{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "DaemonSet"},
 			ObjectMeta: k.namespacedMeta(obiName),
@@ -110,6 +124,37 @@ func (k *kubeCluster) obiObjects(namespaces []string) ([]client.Object, error) {
 			},
 		},
 	}, nil
+}
+
+// addProfiler runs the profiler in the OBI pod, as OBI's API listens only on the pod's loopback
+// interface. They share a BPF map that tells the profiler which span a thread works on.
+func (k *kubeCluster) addProfiler(pod *corev1.PodSpec, configMap *corev1.ConfigMap) error {
+	config, err := yaml.Marshal(yamlMap{
+		"receivers": yamlMap{"profiling": yamlMap{"obi_process_ctx": true}},
+		"exporters": yamlMap{"otlp_http": yamlMap{"endpoint": fmt.Sprintf("http://127.0.0.1:%d", obiAPIPort)}},
+		"service": yamlMap{
+			"telemetry": yamlMap{"metrics": yamlMap{"level": "none"}},
+			"pipelines": yamlMap{"profiles": yamlMap{"receivers": []string{"profiling"}, "exporters": []string{"otlp_http"}}},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	configMap.Data[profilerConfigFile] = string(config)
+
+	pod.Volumes = append(pod.Volumes, corev1.Volume{
+		Name: bpfVolume, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: bpfPath}},
+	})
+	bpfMount := corev1.VolumeMount{Name: bpfVolume, MountPath: bpfPath}
+	obi := &pod.Containers[0]
+	obi.VolumeMounts = append(obi.VolumeMounts, bpfMount)
+	pod.Containers = append(pod.Containers, corev1.Container{
+		Name: profilerName, Image: k.cfg.ProfilerImage,
+		Args:            []string{"--feature-gates=+service.profilesSupport", "--config=" + configMountPath + "/" + profilerConfigFile},
+		SecurityContext: obi.SecurityContext.DeepCopy(),
+		VolumeMounts:    []corev1.VolumeMount{{Name: "config", MountPath: configMountPath}, bpfMount},
+	})
+	return nil
 }
 
 func (k *kubeCluster) obiConfig(namespaces []string) (string, error) {

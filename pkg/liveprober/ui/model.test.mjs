@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import * as model from "./static/model.js";
+import * as profile from "./static/profile.js";
 import * as timing from "./static/timing.js";
 
 const applyCoupon = {
@@ -166,4 +167,40 @@ test("a value is named only when its calls are clearly slower", () => {
   assert.deepEqual([clue.name, clue.value, clue.typical], ["arg0", "FROG20", 905]);
   assert.equal(timing.slowValue([...calls("a", [900, 910, 1]), ...calls("", [1, 2, 3, 2])]), null);
   assert.equal(timing.slowValue([...calls("a", [900, 910]), ...calls("", [1, 2, 3, 2])]), null);
+});
+
+test("CPU time counts toward the service's own function, and to its callees", () => {
+  const functions = [
+    { symbol: "main.handle", group: "main", name: "handle", own: true },
+    { symbol: "main.burn", group: "main", name: "burn", own: true },
+    { symbol: "math.Sqrt", group: "math", name: "Sqrt", own: false },
+  ];
+  const read = profile.readProfile([{
+    period_ns: 10e6, samples: 10, since: "2026-01-01T00:00:00Z", until: "2026-01-01T00:00:01Z",
+    functions: [{ name: "main.handle", file: "main.go" }, { name: "main.burn", file: "main.go" }, { name: "math.Sqrt", file: "sqrt.go" }, { name: "schedule" }, { name: "runtime.mcall", file: "asm.s" }],
+    stacks: [{ frames: [3, 2, 1, 0], samples: 6 }, { frames: [0], samples: 1 }, { frames: [3, 4], samples: 3 }],
+  }], functions, "go");
+  const shares = (items) => Object.fromEntries(items.map((item) => [item.name, item.share]));
+  assert.equal(read.load, 0.1);
+  assert.deepEqual(shares(profile.rankCPU(read, false)), { burn: 0.6, "": 0.3, handle: 0.1 });
+  assert.deepEqual(shares(profile.rankCPU(read, true)), { Sqrt: 0.6, "runtime.mcall": 0.3, handle: 0.1 });
+  assert.deepEqual(profile.activeFunctions(read).map((item) => item.name), ["handle", "burn"]);
+  assert.deepEqual(profile.rankCallees(read, "main.handle").callees.map((callee) => callee.name), ["burn", ""]);
+  assert.equal(profile.readProfile([], functions, "go"), null);
+});
+
+test("profiled Node.js functions are found by file and name", () => {
+  const item = { symbol: "/app/catalog.cjs:exports.price", ...model.splitSymbol("/app/catalog.cjs:exports.price", "nodejs"), own: true };
+  const read = profile.readProfile([{
+    period_ns: 1, samples: 1, since: "2026-01-01T00:00:00Z", until: "2026-01-01T00:00:01Z",
+    functions: [{ name: "price", file: "/app/catalog.cjs" }], stacks: [{ frames: [0], samples: 1 }],
+  }], [item], "nodejs");
+  assert.equal(profile.rankCPU(read, false)[0].symbol, item.symbol);
+});
+
+test("the share on the CPU is known only for enough measured time", () => {
+  const share = (calls) => profile.cpuShare(calls, (call) => call.duration_ns);
+  assert.equal(share([{ duration_ns: 900e6, cpu_ns: 90e6 }, { duration_ns: 100e6 }]), 0.1);
+  assert.equal(share([{ duration_ns: 900e6 }]), null);
+  assert.equal(share([{ duration_ns: 1e6, cpu_ns: 0 }]), null);
 });

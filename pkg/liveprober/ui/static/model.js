@@ -107,6 +107,10 @@ export function splitSymbol(symbol, language) {
     if (colon < 0) return { group: "", name: symbol };
     return { group: symbol.slice(0, colon), name: symbol.slice(colon + 1).replace(/^exports\./, "") };
   }
+  if (language === "ruby" && symbol.includes("#")) {
+    const [group, name] = symbol.split("#");
+    return { group, name };
+  }
   const dot = symbol.lastIndexOf(".");
   return dot < 0 ? { group: "", name: symbol } : { group: symbol.slice(0, dot), name: symbol.slice(dot + 1) };
 }
@@ -133,6 +137,9 @@ export function isOwnCode(symbol, language, module) {
       return true;
   }
 }
+
+/** Python and Ruby functions can be changed, but OBI cannot add spans to them yet. */
+export const canWatch = (language) => language !== "python" && language !== "ruby";
 
 /** Orders matches in the function's own name before matches in its package. */
 export function searchSymbols(functions, query) {
@@ -256,7 +263,7 @@ export function replacementChoices(target, { args, can_fail: canFail }) {
       }
     }
   }
-  const zero = { bool: "false", int: "0", uint: "0", string: "empty text", decimal: "0", any: "undefined", nilable: canFail ? "null" : "nil" }[target.kind];
+  const zero = { bool: "false", int: "0", uint: "0", string: "empty text", decimal: "0", any: "no value", nilable: canFail ? "null" : "nil" }[target.kind];
   choices.push({ id: "zero", label: zero });
   return choices;
 }

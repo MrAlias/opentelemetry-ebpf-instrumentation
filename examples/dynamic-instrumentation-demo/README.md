@@ -2,7 +2,8 @@
 
 This demo builds on the dynamic instrumentation API present at commit
 `3475b65f8943926dc07c14909e139c8dfd3ddc10`. Nginx proxies requests to OBI, which
-serves the web interface, and read-only requests to Tempo.
+serves the web interface, and read-only requests to Tempo. The OpenTelemetry eBPF
+profiler sends its samples to OBI, which shows what uses the CPU.
 
 The primary scenario is intentionally deterministic. Most Go checkouts finish
 quickly, but requests using `FROG20` take about 900 ms longer. Every checkout is
@@ -61,9 +62,9 @@ prevents Docker's port proxies from matching OBI's service selector.
 The page is [OBI's own web interface](../../devdocs/dynamic-instrumentation.md#web-interface).
 To contain the slow coupon by hand:
 
-1. Choose `coupon-checkout`, then `applyCoupon`, and click **Watch calls**. Some calls
-   take about 900 ms.
-2. Click a `FROG20` value in the list of calls to target them.
+1. Choose `coupon-checkout` and click **Time … functions**. After about 30 seconds
+   `applyCoupon` is at the top, mostly waiting, and slow when `code` is `FROG20`.
+2. Click **Watch** next to it. The calls with `FROG20` are already targeted.
 3. Choose to return `subtotal`, and click **Preview**. The page counts the calls that
    would change.
 4. Click **Make it live**. The red calls in the chart become fast, without the discount.

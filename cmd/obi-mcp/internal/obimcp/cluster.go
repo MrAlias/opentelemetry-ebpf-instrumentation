@@ -37,6 +37,8 @@ type KubernetesConfig struct {
 	Selector string
 	// OBIImage enables install_obi. The image needs the dynamic instrumentation API.
 	OBIImage string
+	// ProfilerImage is the eBPF profiler that install_obi runs next to OBI. Empty leaves it out.
+	ProfilerImage string
 	// OTLPEndpoint receives the traces of an installed OBI. Without it, install_obi also installs Tempo.
 	OTLPEndpoint string
 	// ExternalTraces reports that traces are read from Config.TempoURL.

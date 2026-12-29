@@ -74,12 +74,15 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" -kubernetes \
 | `-obi-namespace` | `obi-mcp` | Namespace of the OBI pods and of an installation. |
 | `-obi-selector` | `app.kubernetes.io/name=obi` | Labels of the OBI pods. |
 | `-obi-image` | none | OBI image. Offers the install and uninstall tools. |
+| `-profiler-image` | a pinned release | [eBPF profiler](../../devdocs/dynamic-instrumentation.md#cpu-profiles) to run next to OBI. Empty leaves it out. |
 | `-otlp-endpoint` | none | OTLP gRPC endpoint for traces, instead of a temporary Tempo. |
 
 `install_obi` takes the namespaces to observe and creates a namespace with:
 
 - OBI as a privileged DaemonSet on every node, with a cluster role that can read
   pods, services, nodes, and replica sets.
+- The OpenTelemetry eBPF profiler as a second privileged container in the same pod. It
+  samples every process on the node and sends the samples only to that OBI.
 - A temporary Tempo that loses its traces when its pod stops. With `-otlp-endpoint`,
   set `-tempo-url` to read the traces from your own Tempo instead.
 

@@ -167,6 +167,27 @@ func TestInstallAndUninstall(t *testing.T) {
 	require.NoError(t, cluster.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, &corev1.Namespace{}))
 }
 
+func TestInstallRunsProfilerNextToOBI(t *testing.T) {
+	for _, image := range []string{"", DefaultProfilerImage} {
+		cluster, _ := startCluster(t, KubernetesConfig{OBIImage: testImage, ProfilerImage: image}, nil)
+		objects, err := cluster.obiObjects([]string{"shop"})
+		require.NoError(t, err)
+		config := objects[1].(*corev1.ConfigMap)
+		pod := objects[2].(*appsv1.DaemonSet).Spec.Template.Spec
+		if image == "" {
+			require.Len(t, pod.Containers, 1)
+			require.NotContains(t, config.Data, profilerConfigFile)
+			continue
+		}
+		require.Len(t, pod.Containers, 2)
+		require.Equal(t, image, pod.Containers[1].Image)
+		require.Contains(t, config.Data[profilerConfigFile], "http://127.0.0.1:8089")
+		for _, container := range pod.Containers {
+			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{Name: bpfVolume, MountPath: bpfPath})
+		}
+	}
+}
+
 func TestInstallWithTraceEndpointSkipsTempo(t *testing.T) {
 	cluster, session := startCluster(t, KubernetesConfig{OBIImage: testImage, OTLPEndpoint: "http://collector:4317"}, nil, namespace("shop"))
 	created := callToolOK[installOutput](t, session, "install_obi", map[string]any{"namespaces": []string{"shop"}})

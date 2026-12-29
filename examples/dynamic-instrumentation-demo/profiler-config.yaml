@@ -1,0 +1,17 @@
+receivers:
+  profiling:
+    # Links samples to the spans of OBI.
+    obi_process_ctx: true
+
+exporters:
+  otlp_http:
+    endpoint: http://obi:8089
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    profiles:
+      receivers: [profiling]
+      exporters: [otlp_http]

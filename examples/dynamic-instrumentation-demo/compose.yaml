@@ -81,11 +81,25 @@ services:
     volumes:
       - ./obi-config.yaml:/etc/obi/obi-config.yaml:ro
       - /sys/kernel/security:/sys/kernel/security:ro
+      # OBI tells the profiler here which span a thread works on.
+      - /sys/fs/bpf:/sys/fs/bpf
     depends_on:
       - checkout
       - inventory-java
       - inventory-node
       - collector
+
+  profiler:
+    image: otel/opentelemetry-collector-ebpf-profiler:0.167.0@sha256:03ac5a8e7efb99236b110e52327d5c3c43b789f3e67d7505fb7c0c68f15bc7d1
+    privileged: true
+    pid: host
+    command: ["--feature-gates=+service.profilesSupport", "--config=/etc/profiler/profiler-config.yaml"]
+    volumes:
+      - ./profiler-config.yaml:/etc/profiler/profiler-config.yaml:ro
+      - /sys/fs/bpf:/sys/fs/bpf
+    depends_on:
+      - obi
+    restart: unless-stopped
 
   ui:
     image: nginx:1.31.6-alpine@sha256:d10753d9289b8e3f884386351f73554ce72b631378949deddd75e83ee296c427

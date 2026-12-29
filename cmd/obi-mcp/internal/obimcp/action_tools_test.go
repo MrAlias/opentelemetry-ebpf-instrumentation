@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.opentelemetry.io/obi/pkg/appolly/app"
-	"go.opentelemetry.io/obi/pkg/appolly/app/svc"
 	"go.opentelemetry.io/obi/pkg/config"
 	"go.opentelemetry.io/obi/pkg/liveprober"
 )
@@ -127,24 +126,23 @@ func TestActionLifecycle(t *testing.T) {
 	require.Nil(t, tracer.attached)
 }
 
-// interpreterTracer lists functions that spans cannot attach to.
-type interpreterTracer struct{ fakeTracer }
+// brokenTracer lists functions that spans cannot attach to.
+type brokenTracer struct{ fakeTracer }
 
-func (interpreterTracer) AttachLiveSpan(app.PID, uint32, *config.CustomSpanSpec, uint64, string, uint64) (io.Closer, error) {
-	return nil, errors.New("not a native function")
+func (brokenTracer) AttachLiveSpan(app.PID, uint32, *config.CustomSpanSpec, uint64, string, uint64) (io.Closer, error) {
+	return nil, errors.New("inlined function")
 }
 
-func TestInstrumentExplainsFunctionsWithoutSpans(t *testing.T) {
+func TestInstrumentRemovesRuleWhenNothingAttaches(t *testing.T) {
 	manager, obi := startOBI(t)
-	require.NoError(t, manager.RegisterTarget(os.Getpid(), 1, interpreterTracer{}, nil))
-	manager.SetService(os.Getpid(), svc.Attrs{SDKLanguage: svc.InstrumentablePython})
+	require.NoError(t, manager.RegisterTarget(os.Getpid(), 1, brokenTracer{}, nil))
 	session := connect(t, Config{OBIURLs: []string{obi.URL}})
 
 	result := callTool(t, session, "instrument", map[string]any{
 		"service": selfSelector(), "functions": []string{"main.applyCoupon"}, "name": "slow",
 	})
 	require.True(t, result.IsError)
-	require.Contains(t, resultText(result), "support actions but not spans")
+	require.Contains(t, resultText(result), "inlined function")
 	require.Empty(t, callToolOK[listInstrumentationOutput](t, session, "list_instrumentation", nil).Rules)
 }
 

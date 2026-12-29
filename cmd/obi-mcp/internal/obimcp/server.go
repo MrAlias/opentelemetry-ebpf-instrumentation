@@ -43,7 +43,7 @@ The services run on Kubernetes, and one OBI pod per node observes the processes 
 
 const actionInstructions = `
 
-You can also contain a failure while a permanent fix is on its way, by changing how a function runs. Python and Ruby functions support actions but not spans: narrow those down with request traces and the source, then go to step 2.
+You can also contain a failure while a permanent fix is on its way, by changing how a function runs.
 1. Find the cause with spans first, and read the function's source when you have it. Check what its callers do with the values you would return. A skipped function also skips its side effects, such as writes or releasing a lock, and its callers can mistake it for a success. When can_fail is true and a caller is known to handle errors, skip.error is more honest than a made-up value. An error that nothing catches can crash the whole process, so check that first.
 2. describe_function for the argument names, types and number of results, then preview_action with the narrowest condition that covers the failing calls. It changes nothing.
 3. After traffic, compare matched with calls in list_instrumentation.

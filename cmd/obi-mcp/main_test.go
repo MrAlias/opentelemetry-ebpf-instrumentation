@@ -25,6 +25,8 @@ func TestParseFlags(t *testing.T) {
 	require.ErrorContains(t, err, "cannot be combined")
 	_, _, err = parseFlags([]string{"-obi-image", "obi:dev"})
 	require.ErrorContains(t, err, "need -kubernetes")
-	_, _, err = parseFlags([]string{"-kubernetes", "-interpreter-agents"})
-	require.ErrorContains(t, err, "needs -allow-actions")
+	cfg, _, err = parseFlags([]string{"-kubernetes", "-interpreter-agents"})
+	require.NoError(t, err)
+	require.True(t, cfg.Kubernetes.InterpreterAgents)
+	require.False(t, cfg.AllowActions)
 }

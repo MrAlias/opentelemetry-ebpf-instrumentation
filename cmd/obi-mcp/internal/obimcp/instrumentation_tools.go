@@ -101,7 +101,7 @@ func (s *service) addInstrumentationTools(server *mcp.Server) {
 	}, s.listServices)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "find_functions",
-		Description: "Search the functions of a running service that can be instrumented. Does not attach anything, except that OBI loads a small agent into a Python or Ruby process to list its functions, when it is allowed to. C++ and Rust names are mangled, so search for a part of the name.",
+		Description: "Search the functions of a running service that can be instrumented. Does not attach anything, except that OBI loads a small agent into a Python or Ruby process to list its functions, when it is allowed to. If only functions of the interpreter itself are listed, such as PyEval_EvalCode, then OBI runs without dynamic_instrumentation.interpreter_agents. C++ and Rust names are mangled, so search for a part of the name.",
 		Annotations: readOnly("Find functions"),
 	}, s.findFunctions)
 	mcp.AddTool(server, &mcp.Tool{
@@ -417,11 +417,7 @@ func probesFailure(probes []Probe) error {
 		if probe.Status != "error" {
 			return nil
 		}
-		reason := probe.Error
-		if probe.Language == "python" || probe.Language == "ruby" {
-			reason += " (Python and Ruby functions support actions but not spans)"
-		}
-		joined = errors.Join(joined, fmt.Errorf("PID %d: %s: %s", probe.PID, probe.Function, reason))
+		joined = errors.Join(joined, fmt.Errorf("PID %d: %s: %s", probe.PID, probe.Function, probe.Error))
 	}
 	return joined
 }

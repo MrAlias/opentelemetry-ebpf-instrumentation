@@ -32,6 +32,8 @@ const (
 	profilerConfigFile = "profiler.yaml"
 	bpfVolume          = "bpf"
 	bpfPath            = "/sys/fs/bpf"
+	tracingVolume      = "tracing"
+	tracingPath        = "/sys/kernel/tracing"
 
 	nameLabel      = "app.kubernetes.io/name"
 	managedByLabel = "app.kubernetes.io/managed-by"
@@ -142,9 +144,7 @@ func (k *kubeCluster) addProfiler(pod *corev1.PodSpec, configMap *corev1.ConfigM
 	}
 	configMap.Data[profilerConfigFile] = string(config)
 
-	pod.Volumes = append(pod.Volumes, corev1.Volume{
-		Name: bpfVolume, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: bpfPath}},
-	})
+	pod.Volumes = append(pod.Volumes, hostPathVolume(bpfVolume, bpfPath), hostPathVolume(tracingVolume, tracingPath))
 	bpfMount := corev1.VolumeMount{Name: bpfVolume, MountPath: bpfPath}
 	obi := &pod.Containers[0]
 	obi.VolumeMounts = append(obi.VolumeMounts, bpfMount)
@@ -152,9 +152,20 @@ func (k *kubeCluster) addProfiler(pod *corev1.PodSpec, configMap *corev1.ConfigM
 		Name: profilerName, Image: k.cfg.ProfilerImage,
 		Args:            []string{"--feature-gates=+service.profilesSupport", "--config=" + configMountPath + "/" + profilerConfigFile},
 		SecurityContext: obi.SecurityContext.DeepCopy(),
-		VolumeMounts:    []corev1.VolumeMount{{Name: "config", MountPath: configMountPath}, bpfMount},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "config", MountPath: configMountPath},
+			bpfMount,
+			// The profiler looks up kernel tracepoints here.
+			{Name: tracingVolume, MountPath: tracingPath, ReadOnly: true},
+		},
 	})
 	return nil
+}
+
+func hostPathVolume(name, path string) corev1.Volume {
+	return corev1.Volume{
+		Name: name, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path}},
+	}
 }
 
 func (k *kubeCluster) obiConfig(namespaces []string) (string, error) {

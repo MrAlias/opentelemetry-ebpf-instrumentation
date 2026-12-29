@@ -16,6 +16,7 @@ enum {
     k_node_dynamic_op_offset = sizeof("/dev/null/obi-dy/") - 1,
     k_node_dynamic_payload_offset = k_node_dynamic_op_offset + 1,
     k_node_dynamic_key_hex_len = 32,
+    k_node_dynamic_adopt_offset = 98,
     k_node_dynamic_start_len = 100,
     k_node_dynamic_ready_len = 65,
 };
@@ -95,7 +96,7 @@ static __always_inline void node_dynamic_start(const char *path,
         !node_dynamic_hex(payload + 96, &tp->flags, sizeof(tp->flags))) {
         return;
     }
-    if (payload[98] == '1') {
+    if (payload[k_node_dynamic_adopt_offset] != '0') {
         const tp_info_pid_t *parent = node_dynamic_parent(pid_tgid);
         if (parent) {
             bpf_memcpy(tp->trace_id, parent->tp.trace_id, sizeof(tp->trace_id));
@@ -153,7 +154,8 @@ static __always_inline void node_dynamic_end(const char *path,
 static __always_inline int handle_dynamic_call(const char *path,
                                                u64 pid_tgid,
                                                unsigned char op,
-                                               const tp_info_t *(*request_trace)(u64)) {
+                                               const tp_info_t *(*request_trace)(u64,
+                                                                                 const char *)) {
     unsigned char payload[k_node_dynamic_key_hex_len];
     struct node_dynamic_key key = {.pid = pid_from_pid_tgid(pid_tgid)};
     u64 cookie = 0;
@@ -174,7 +176,7 @@ static __always_inline int handle_dynamic_call(const char *path,
         return 0;
     }
     if (op == 's') {
-        node_dynamic_start(path, pid_tgid, &key, cookie, request_trace(pid_tgid));
+        node_dynamic_start(path, pid_tgid, &key, cookie, request_trace(pid_tgid, path));
         return 0;
     }
     const struct node_dynamic_context *context = bpf_map_lookup_elem(&node_dynamic_calls, &key);
@@ -192,7 +194,8 @@ static __always_inline int handle_dynamic_call(const char *path,
     return 0;
 }
 
-static __always_inline const tp_info_t *node_request_trace(u64 pid_tgid) {
+static __always_inline const tp_info_t *node_request_trace(u64 pid_tgid, const char *path) {
+    (void)path;
     return bpf_map_lookup_elem(&node_dynamic_requests, &pid_tgid);
 }
 

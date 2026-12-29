@@ -185,6 +185,7 @@ func TestInstallRunsProfilerNextToOBI(t *testing.T) {
 		for _, container := range pod.Containers {
 			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{Name: bpfVolume, MountPath: bpfPath})
 		}
+		require.Contains(t, pod.Containers[1].VolumeMounts, corev1.VolumeMount{Name: tracingVolume, MountPath: tracingPath, ReadOnly: true})
 	}
 }
 

@@ -1,8 +1,8 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package interpreter records and changes how functions of Python and Ruby processes execute. It
-// loads an agent into the interpreter the first time that a process needs one.
+// Package interpreter records and changes how functions of Python, Ruby and .NET processes execute. It
+// loads an agent into the runtime the first time that a process needs one.
 package interpreter // import "go.opentelemetry.io/obi/pkg/internal/interpreter"
 
 import (
@@ -86,7 +86,7 @@ func (r *Registry) Remove(pid app.PID) {
 	delete(r.targets, pid)
 }
 
-// Target is a Python or Ruby process.
+// Target is a Python, Ruby or .NET process.
 type Target struct {
 	Tracer
 	ctx            context.Context
@@ -286,14 +286,24 @@ func (t *Target) ensureAgent(ctx context.Context) error {
 		}
 	}
 	t.injected = time.Now()
-	deadline, _ := ctx.Deadline()
-	t.injectErr = t.language.inject(t.pid, t.language.source(t.endpoint, t.token[:]), deadline, func(until time.Time) bool {
-		return t.awaitAgent(ctx, until)
-	})
+	t.injectErr = t.loadAgent(ctx)
 	if t.injectErr == nil {
-		slog.Info("loaded the OBI agent into an interpreter", "pid", t.pid, "language", t.language.name)
+		slog.Info("loaded the OBI agent into a process", "pid", t.pid, "language", t.language.name)
 	}
 	return t.injectErr
+}
+
+func (t *Target) loadAgent(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
+	if t.language.load != nil {
+		if err := t.language.load(ctx, t.pid, t.start, t.endpoint, t.token[:]); err != nil {
+			return err
+		}
+		return t.claim(ctx)
+	}
+	return t.language.inject(t.pid, t.language.source(t.endpoint, t.token[:]), deadline, func(until time.Time) bool {
+		return t.awaitAgent(ctx, until)
+	})
 }
 
 func (t *Target) awaitAgent(ctx context.Context, until time.Time) bool {

@@ -26,6 +26,13 @@ const (
 // ipcHeader is the 20-byte diagnostic IPC wire header.
 // Size includes both the header and payload.
 // https://github.com/dotnet/diagnostics/blob/f09edf7ea9a17a86b236b91eb4c458d0469546b6/documentation/design-docs/ipc-protocol.md#headers
+// ipcServerError is the HRESULT of a command that failed.
+type ipcServerError uint32
+
+func (e ipcServerError) Error() string {
+	return fmt.Sprintf("diagnostic IPC server error: HRESULT 0x%08x", uint32(e))
+}
+
 type ipcHeader struct {
 	Magic      [14]byte
 	Size       uint16
@@ -110,7 +117,7 @@ func readIPCResponse(reader io.Reader) ([]byte, error) {
 		if code == ipcHRESULTUnknownCommand {
 			return nil, fmt.Errorf("diagnostic IPC server error: HRESULT 0x%08x: %w", code, errIPCUnknownCommand)
 		}
-		return nil, fmt.Errorf("diagnostic IPC server error: HRESULT 0x%08x", code)
+		return nil, ipcServerError(code)
 	default:
 		return nil, fmt.Errorf("unexpected diagnostic IPC response command: %#x", message.Header.CommandID)
 	}

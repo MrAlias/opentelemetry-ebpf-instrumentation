@@ -96,6 +96,8 @@ services:
     command: ["--feature-gates=+service.profilesSupport", "--config=/etc/profiler/profiler-config.yaml"]
     volumes:
       - ./profiler-config.yaml:/etc/profiler/profiler-config.yaml:ro
+      # The profiler looks up kernel tracepoints here.
+      - /sys/kernel/tracing:/sys/kernel/tracing:ro
       - /sys/fs/bpf:/sys/fs/bpf
     depends_on:
       - obi

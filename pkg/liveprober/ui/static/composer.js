@@ -38,13 +38,16 @@ export const composer = {
     return Boolean(arg) && model.conditionOperators(arg.kind).length > 0;
   },
 
-  target(name, value) {
+  target(name, value, reveal = true) {
     const condition = draft.when.find((item) => item.arg === name);
     if (condition) Object.assign(condition, { op: "equals", value });
     else if (draft.when.length < maxConditions) draft.when.push({ arg: name, op: "equals", value });
     rebuild();
-    container.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (reveal) container.scrollIntoView({ block: "nearest", behavior: "smooth" });
   },
+
+  /** Whether the form is shown, so that it can take a target. */
+  ready: () => Boolean(draft && built),
 
   draw(target, next) {
     container = target;

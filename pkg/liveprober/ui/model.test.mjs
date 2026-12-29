@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import * as model from "./static/model.js";
+import * as timing from "./static/timing.js";
 
 const applyCoupon = {
   args: [
@@ -135,4 +136,34 @@ test("functions that can fail offer an error, constants for text, and JSON value
   draft.mode = "skip";
   draft.returns.return0 = { choice: "constant", value: "zero" };
   assert.ok(model.draftProblems(draft, signature).return0);
+});
+
+test("own time leaves out nested calls, and requests seen only in part are dropped", () => {
+  const call = (name, end, milliseconds, trace = "a", values = {}) => ({
+    function: name, trace_id: trace, ended_at: `2026-01-01T00:00:0${end}Z`, duration_ns: milliseconds * 1e6, values,
+  });
+  const calls = [
+    call("handler", "1.1", 100), call("lookup", "1.05", 40), call("parse", "1.03", 10), call("save", "1.07", 40),
+    call("handler", "0.6", 50, "early"), call("job", "1.2", 5, ""),
+  ];
+  const requests = timing.toRequests(calls, ["2026-01-01T00:00:00.2Z", "2026-01-01T00:00:00.9Z"]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].duration, 100e6);
+  const own = Object.fromEntries(timing.rankFunctions(requests).map((item) => [item.function, item.own / 1e6]));
+  // lookup and save overlap for 20 ms.
+  assert.deepEqual(own, { handler: 40, lookup: 30, save: 40, parse: 10 });
+});
+
+test("calls of a busy function are known only since the oldest one that OBI kept", () => {
+  const recent = [{ ended_at: "b" }, { ended_at: "a" }];
+  assert.deepEqual(timing.knownSince({ since: "s", count: 9, recent }), ["s", "a"]);
+  assert.deepEqual(timing.knownSince({ since: "s", count: 2, recent }), ["s"]);
+});
+
+test("a value is named only when its calls are clearly slower", () => {
+  const calls = (value, durations) => durations.map((duration) => ({ duration_ns: duration, values: { arg0: value, return0: "x" } }));
+  const clue = timing.slowValue([...calls("FROG20", [900, 910, 905]), ...calls("", [1, 2, 3, 2])]);
+  assert.deepEqual([clue.name, clue.value, clue.typical], ["arg0", "FROG20", 905]);
+  assert.equal(timing.slowValue([...calls("a", [900, 910, 1]), ...calls("", [1, 2, 3, 2])]), null);
+  assert.equal(timing.slowValue([...calls("a", [900, 910]), ...calls("", [1, 2, 3, 2])]), null);
 });

@@ -416,6 +416,14 @@ export function activities(rules) {
         error: "", expiresAt: rule.expires_at, services: [],
       });
     }
+    if (rule.id.startsWith(`${rulePrefix}time-`)) {
+      // It has a span for each function of a service.
+      items.push({
+        kind: "timing", rule, function: "", results: rule.probes, status: summarizeStatus(rule.probes),
+        error: "", expiresAt: rule.expires_at, services: serviceKeys(rule.probes),
+      });
+      continue;
+    }
     for (const span of rule.spans || []) {
       const target = span.on?.function_span || span.on?.function_noret || span.on?.usdt_span || span.on?.usdt_noret || "";
       const results = rule.probes.filter((probe) => probe.span_name === span.name);
@@ -426,7 +434,7 @@ export function activities(rules) {
       });
     }
   }
-  const order = { live: 0, preview: 1, watch: 2, service: 3 };
+  const order = { live: 0, preview: 1, watch: 2, timing: 3, service: 4 };
   return items.sort((a, b) => order[a.kind] - order[b.kind] || a.function.localeCompare(b.function));
 }
 

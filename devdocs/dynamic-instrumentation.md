@@ -350,6 +350,14 @@ do by hand what an [agent](#ai-agents) does, or to see and undo what an agent di
    skipped call can also fail with an error. A change always starts as a preview.
    Once you make it live, it stays at the top of every page with its **Undo** button.
 
+When you do not know which function to look at, choose a service and click
+**Time … functions**. For 20 seconds the page puts a span on up to 100 of the functions
+listed, then ranks them by the time that requests spent in each one, without the time spent
+in other listed functions. It also names an argument value whose calls are clearly slower.
+**Watch** opens the function with that value filled in. Functions called more than 1000
+times a second are left out. OBI keeps the last 100 calls of each function, so on a busy
+service the result is a sample that can miss the longest requests.
+
 To look at a process that OBI does not observe, click **Add a service**, find it, and click
 **Start**. OBI also records its requests from then on. To undo it, click **Stop** on the
 start page.

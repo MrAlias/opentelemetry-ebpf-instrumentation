@@ -6,6 +6,7 @@ import { callChart } from "./chart.js";
 import { composer } from "./composer.js";
 import { byId, el, render } from "./dom.js";
 import * as model from "./model.js";
+import * as timing from "./timing.js";
 
 const statusInterval = 2000;
 const processInterval = 6000;
@@ -13,6 +14,12 @@ const watchTTL = "15m";
 const maxListed = 200;
 const maxCalls = 2000;
 const callWindow = 5 * 60 * 1000;
+const timingSeconds = 20;
+const timingInterval = 1000;
+const maxTimed = 100;
+/** Calls a second from which timing a function costs too much and shows too few whole requests. */
+const maxTimedRate = 1000;
+const maxRanked = 10;
 
 const state = {
   instances: [],
@@ -35,6 +42,10 @@ const state = {
   observed: null,
   calls: new Map(),
   callView: "recent",
+  /** The last measurement of where a service's requests spend their time. */
+  timing: null,
+  /** The condition to fill in once the form of the opened function is there. */
+  target: null,
   busy: new Set(),
   confirming: "",
 };
@@ -253,6 +264,75 @@ async function watchAhead(service, symbol, watching) {
   await startWatching(service, symbol);
 }
 
+const pause = (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); });
+
+/** Puts a span on many functions for a short time, and keeps their calls. */
+async function timeFunctions(service, functions) {
+  const id = model.ruleID("time", service, "");
+  const run = {
+    service: service.key, phase: "attaching", view: "slow", requests: new Map(), endsAt: 0,
+    failed: 0, busy: new Set(), longest: Infinity, error: "", cancelled: false,
+  };
+  state.timing = run;
+  draw();
+  const instances = instancesOf(service);
+  const put = () => fromInstances(instances, (instance) => api.putRule(instance, id, {
+    service: model.pidSelector(processesOn(service, instance)),
+    spans: functions.filter(({ symbol }) => !run.busy.has(symbol)).map(({ symbol, name }) => ({ name, on: { function_span: symbol } })),
+  }, "2m"));
+  try {
+    const answers = await put();
+    if (!answers.length) throw new Error("OBI could not time the functions.");
+    const probes = answers.flatMap(({ answer }) => answer.probes || []);
+    run.failed = new Set(probes.filter((probe) => probe.status === "error").map((probe) => probe.function)).size;
+    if (probes.length && probes.every((probe) => probe.status === "error")) throw new Error(probes[0].error);
+    Object.assign(run, { phase: "running", endsAt: Date.now() + timingSeconds * 1000 });
+    while (!run.cancelled && Date.now() < run.endsAt) {
+      await pause(timingInterval);
+      if (await readTimedCalls(run, service)) await put();
+      drawTiming();
+    }
+  } catch (error) {
+    run.error = error.message;
+  } finally {
+    await fromInstances(instances, (instance) => api.deleteRule(instance, id));
+    // The clues name arguments as the source code does.
+    const clues = [...Map.groupBy([...run.requests.values()].flatMap((request) => request.calls), (call) => call.function)].filter(([, calls]) => timing.slowValue(calls));
+    await Promise.all(clues.map(([symbol]) => fetchSignature(service, symbol)));
+    run.phase = "done";
+    await loadRules();
+    draw();
+  }
+}
+
+/** Returns whether it found functions that are called too often to go on timing them. */
+async function readTimedCalls(run, service) {
+  const answers = await fromInstances(instancesOf(service), (instance) => (
+    api.get(instance, "/calls", { service: model.pidSelector(processesOn(service, instance)) })
+  ));
+  const before = run.busy.size;
+  const probes = answers.flatMap(({ instance, answer }) => answer.functions.map((probe) => ({ ...probe, process: `${instance.base}|${probe.pid}` })));
+  for (const { function: name, since, count } of probes) {
+    const seconds = Math.max(1, (Date.now() - Date.parse(since)) / 1000);
+    if (count / seconds > maxTimedRate) run.busy.add(name);
+  }
+  const kept = probes.filter((probe) => !run.busy.has(probe.function));
+  for (const { count, recent } of kept) {
+    if (count > recent.length) run.longest = Math.min(run.longest, Date.parse(recent[0].ended_at) - Date.parse(recent.at(-1).ended_at));
+  }
+  for (const [process, group] of Map.groupBy(kept, (probe) => probe.process)) {
+    const calls = group.flatMap((probe) => probe.recent.map((call) => ({ ...call, function: probe.function })));
+    for (const request of timing.toRequests(calls, group.flatMap(timing.knownSince))) run.requests.set(`${process}|${request.trace}`, request);
+  }
+  return run.busy.size > before;
+}
+
+function openTimed(service, symbol, clue) {
+  navigate(service.key, symbol);
+  state.target = clue && { symbol, ...clue };
+  if (!watchOf(service, symbol)) watch(service, symbol);
+}
+
 function applyAction(service, symbol, action, message) {
   const existing = actionOf(service, symbol);
   const id = existing?.rule.id || model.ruleID("change", service, symbol);
@@ -351,7 +431,7 @@ async function loadSelection() {
 
 function openItem(item) {
   const service = services().find((candidate) => runsIn(item, candidate));
-  if (service) navigate(service.key, item.results.length > 1 ? item.results[0].function : item.function);
+  if (service) navigate(service.key, item.kind !== "timing" && item.results.length > 1 ? item.results[0].function : item.function);
 }
 
 // ---- Drawing
@@ -446,7 +526,7 @@ function drawFunctions() {
 
   const marks = new Map();
   if (service) {
-    for (const item of running().filter((candidate) => runsIn(candidate, service)).reverse()) {
+    for (const item of running().filter((candidate) => candidate.kind !== "timing" && runsIn(candidate, service)).reverse()) {
       for (const name of [item.function, ...item.results.map((result) => result.function)]) marks.set(name, item.kind);
     }
   }
@@ -471,9 +551,9 @@ const markName = (kind) => ({ live: "changed", preview: "preview", watch: "watch
 const serviceName = (item) => services().find((service) => runsIn(item, service))?.name || item.rule.id;
 
 function drawOverview() {
-  byId("overview").hidden = Boolean(state.symbol) || state.adding;
-  if (byId("overview").hidden) return;
   const items = running();
+  byId("overview").hidden = Boolean(state.symbol) || state.adding || Boolean(state.service && !items.length);
+  if (byId("overview").hidden) return;
   if (!items.length) {
     render(byId("overview"),
       el("h1", {}, "Nothing is instrumented by hand"),
@@ -490,6 +570,7 @@ function drawOverview() {
   const status = (item) => {
     if (item.error) return el("span", { class: "error" }, item.error);
     if (item.kind === "service") return item.results.length ? "Observed" : "No matching process";
+    if (item.kind === "timing") return `${plural(item.results.length, "function")}`;
     if (item.status !== "attached") return item.status;
     return item.kind === "watch" ? "Watching" : `${item.matched.toLocaleString()} of ${plural(item.calls, "call")} ${item.kind === "live" ? "changed" : "would change"}`;
   };
@@ -508,14 +589,96 @@ function drawOverview() {
     el("div", { class: "table" }, el("table", {},
       el("thead", {}, el("tr", {}, ["Function or service", "What it does", "Status", "Started by", "Time", ""].map((name) => el("th", {}, name)))),
       el("tbody", {}, items.map((item) => el("tr", { class: item.kind },
-        el("td", {}, el("button", { type: "button", class: "link", "data-focus": `open ${item.rule.key} ${item.function}`, onclick: () => openItem(item) }, item.kind === "service" ? serviceName(item) : el("code", {}, item.function)),
+        el("td", {}, el("button", { type: "button", class: "link", "data-focus": `open ${item.rule.key} ${item.function}`, onclick: () => openItem(item) }, item.function ? el("code", {}, item.function) : serviceName(item)),
           el("div", { class: "muted" }, item.services.map((key) => key.replace(/^\//, "")).join(", "))),
-        el("td", {}, item.kind === "service" ? "OBI observes this service" : item.kind === "watch" ? "Records calls as spans" : `${item.kind === "live" ? "" : "Preview. "}${describe(item)}`),
+        el("td", {}, item.kind === "service" ? "OBI observes this service" : item.kind === "timing" ? "Times its functions" : item.kind === "watch" ? "Records calls as spans" : `${item.kind === "live" ? "" : "Preview. "}${describe(item)}`),
         el("td", {}, status(item)),
         el("td", {}, model.ruleOwner(item.rule)),
         el("td", { class: "count" }, remaining(item)),
         el("td", {}, item.kind === "live" ? undoButton(item) : stopButton(item, "Stop", "Stopped.")))))),
     ));
+}
+
+/** The functions that a measurement would cover: the ones that the search shows. */
+const timeable = () => model.searchSymbols((state.functions || []).filter((item) => item.own || state.libraries), state.query)
+  .filter(({ symbol }) => symbol !== "main.main");
+
+function drawTiming() {
+  const service = selectedService();
+  byId("timing").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length;
+  if (byId("timing").hidden) return;
+  const run = state.timing?.service === service.key ? state.timing : null;
+  const functions = timeable();
+  const running = state.timing && state.timing.phase !== "done";
+  const start = (label) => el("button", {
+    type: "button", class: run ? "" : "primary", "data-focus": "time", disabled: running || !functions.length || functions.length > maxTimed,
+    onclick: () => timeFunctions(service, functions),
+  }, label);
+  const tooMany = functions.length > maxTimed && el("p", { class: "error" },
+    `${plural(functions.length, "function")} are too many to time at once. Search for a package to choose at most ${maxTimed}.`);
+
+  if (!run) {
+    render(byId("timing"),
+      el("h1", {}, "Where does the time go?"),
+      el("p", {}, `Not sure which function to look at? OBI can time them for ${timingSeconds} seconds and show where the slow requests spend their time. This adds spans to your traces while it runs.`),
+      tooMany, start(`Time ${plural(functions.length, "function")}`));
+    return;
+  }
+  if (run.phase !== "done") {
+    render(byId("timing"),
+      el("h1", {}, "Where does the time go?"),
+      el("p", { role: "status" }, run.phase === "attaching" ? "Attaching to the functions…"
+        : `${run.cancelled || run.endsAt <= Date.now() ? "Finishing" : `${Math.ceil((run.endsAt - Date.now()) / 1000)} seconds left`}. ${plural(run.requests.size, "request")} so far.`),
+      el("button", { type: "button", "data-focus": "time-stop", disabled: run.phase === "attaching" || run.cancelled, onclick: () => { run.cancelled = true; drawTiming(); } }, "Finish now"));
+    return;
+  }
+
+  const heading = el("div", { class: "heading" }, el("h1", {}, "Where the time goes"), start("Time again"));
+  if (run.error || !run.requests.size) {
+    render(byId("timing"), heading, tooMany, el("p", { class: run.error ? "error" : "" }, run.error
+      || (run.busy.size ? "These functions run too often to time them this way." : "No request called any of these functions. Try again while the service handles requests.")));
+    return;
+  }
+  render(byId("timing"), heading, tooMany, ...ranking(run, service));
+}
+
+function ranking(run, service) {
+  const all = [...run.requests.values()];
+  const slow = timing.slowest(all);
+  const requests = run.view === "slow" ? slow : all;
+  const ranked = timing.rankFunctions(requests);
+  const typical = (items) => model.formatDuration(model.quantile(items.map((request) => request.duration), 0.5));
+  const calls = Map.groupBy(all.flatMap((request) => request.calls), (call) => call.function);
+  const left = [
+    run.longest < Infinity && `The service is busy, so this is a sample. Requests longer than about ${model.formatDuration(run.longest * 1e6)} can be missing.`,
+    run.failed && `${plural(run.failed, "function")} could not be timed.`,
+    run.busy.size && `Left out because they run very often: ${[...run.busy].map((symbol) => model.splitSymbol(symbol, service.language).name).join(", ")}. Their time counts toward the function that calls them.`,
+  ].filter(Boolean).join(" ");
+  return [
+    el("p", {}, slow.length === 1 ? "The slowest" : `The slowest ${slow.length}`, ` of ${plural(all.length, "request")} took ${typical(slow)}. A typical one takes ${typical(all)}.`),
+    el("div", { class: "tabs", role: "group", "aria-label": "Which requests" }, [["slow", "Slowest requests"], ["all", "All requests"]].map(([view, label]) => el("button", {
+      type: "button", "aria-pressed": String(run.view === view), "data-focus": `requests ${view}`,
+      onclick: () => { run.view = view; drawTiming(); },
+    }, label))),
+    el("div", { class: "table" }, el("table", {},
+      el("thead", {}, el("tr", {}, ["Function", "Own time in a request", "Calls in a request", "What makes it slow", ""].map((name) => el("th", {}, name)))),
+      el("tbody", {}, ranked.slice(0, maxRanked).map((item) => {
+        const { name } = model.splitSymbol(item.function, service.language);
+        const clue = timing.slowValue(calls.get(item.function));
+        const argument = clue && model.valueLabel(state.signatures.get(signatureKey(service, item.function))?.args.find((arg) => arg.name === clue.name) || clue);
+        return el("tr", {},
+          el("td", {}, el("code", { title: item.function }, name)),
+          el("td", {}, el("div", { class: "share" },
+            el("progress", { max: 1, value: item.share, "aria-label": `${Math.round(item.share * 100)}% of the time` }),
+            el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest))))),
+          el("td", { class: "count" }, Number(item.callsPerRequest.toPrecision(2)).toLocaleString()),
+          el("td", {}, clue && [`${model.formatDuration(clue.typical)} when ${argument} is `, el("code", {}, clue.value === "" ? "empty" : clue.value), `, otherwise ${model.formatDuration(clue.otherwise)}`]),
+          el("td", {}, el("button", {
+            type: "button", "data-focus": `timed ${item.function}`, "aria-label": `Watch ${name}`, onclick: () => openTimed(service, item.function, clue),
+          }, "Watch")));
+      })))),
+    el("p", { class: "muted" }, `Own time leaves out other functions in this list. It includes waiting, and work in libraries. ${left}`),
+  ];
 }
 
 function drawTitle() {
@@ -617,6 +780,7 @@ function draw() {
   drawLive();
   drawServices();
   drawFunctions();
+  drawTiming();
   drawOverview();
   drawAdd();
   byId("function").hidden = !state.symbol;
@@ -630,6 +794,11 @@ function draw() {
     capability: service && capabilityOf(service), undoButton, remaining,
     apply: (action, message) => applyAction(service, state.symbol, action, message), redraw: drawWatch,
   });
+  if (state.target?.symbol === state.symbol && composer.ready()) {
+    const { name, value } = state.target;
+    state.target = null;
+    if (composer.accepts(name)) composer.target(name, value, false);
+  }
 }
 
 /** The least that every node of the service supports. */
@@ -658,9 +827,9 @@ async function poll(load, interval) {
 byId("home").addEventListener("click", () => navigate(""));
 byId("back").addEventListener("click", () => navigate(""));
 byId("back-to-functions").addEventListener("click", () => navigate(state.service));
-byId("search").addEventListener("input", (event) => { state.query = event.target.value; drawFunctions(); });
+byId("search").addEventListener("input", (event) => { state.query = event.target.value; drawFunctions(); drawTiming(); });
 byId("process-search").addEventListener("input", (event) => { state.processQuery = event.target.value; drawAdd(); });
-byId("libraries").addEventListener("change", (event) => { state.libraries = event.target.checked; drawFunctions(); });
+byId("libraries").addEventListener("change", (event) => { state.libraries = event.target.checked; drawFunctions(); drawTiming(); });
 window.addEventListener("hashchange", readLocation);
 setInterval(() => { drawLive(); drawOverview(); }, 1000);
 

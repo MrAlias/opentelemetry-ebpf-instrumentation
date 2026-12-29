@@ -65,6 +65,15 @@ func (l *callLog) open(cookie uint64, now time.Time) {
 	l.probes[cookie] = &probeCalls{since: now}
 }
 
+// attached restarts the observation once every later call is seen.
+func (l *callLog) attached(cookie uint64, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if probe := l.probes[cookie]; probe != nil && probe.count == 0 {
+		probe.since = now
+	}
+}
+
 func (l *callLog) close(cookie uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

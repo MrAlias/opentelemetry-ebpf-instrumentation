@@ -11,7 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"go.opentelemetry.io/obi/pkg/appolly/app/request"
+	"go.opentelemetry.io/obi/pkg/appolly/app/svc"
 	"go.opentelemetry.io/obi/pkg/appolly/services"
 )
 
@@ -26,8 +29,13 @@ type Call struct {
 	EndedAt    time.Time `json:"ended_at"`
 	DurationNS int64     `json:"duration_ns"`
 	TraceID    string    `json:"trace_id,omitempty"`
+	// CPUNS is the time on the CPU while the call's own span was the current one. It is
+	// known only while a profiler sends its samples, and for calls that they cover.
+	CPUNS *int64 `json:"cpu_ns,omitempty"`
 	// Values holds the captured arguments and results by name, such as arg0.
 	Values map[string]string `json:"values,omitempty"`
+
+	spanID trace.SpanID
 }
 
 // FunctionCalls holds the latest calls of one function in one process. It is kept
@@ -127,7 +135,7 @@ func (l *callLog) fill(cookie uint64, result *FunctionCalls) {
 // ObserveCall records a completed call of the probe that the cookie identifies.
 func (m *Manager) ObserveCall(cookie uint64, span *request.Span) {
 	timings := span.Timings()
-	call := Call{EndedAt: timings.End, DurationNS: timings.End.Sub(timings.Start).Nanoseconds()}
+	call := Call{EndedAt: timings.End, DurationNS: timings.End.Sub(timings.Start).Nanoseconds(), spanID: span.SpanID}
 	if span.TraceID.IsValid() {
 		call.TraceID = span.TraceID.String()
 	}
@@ -153,6 +161,12 @@ func (m *Manager) ListCalls(criteria services.GlobDefinitionCriteria, function s
 		}
 		result := FunctionCalls{ProbeResult: attachment.result}
 		m.calls.fill(attachment.cookie, &result)
+		if m.serviceLocked(key.pid).language == svc.InstrumentableGolang.String() {
+			// Only the Go probes tell the profiler which dynamic span is the current one.
+			batches := m.profiles.of(key.pid, m.now())
+			fillCPUTime(result.Recent, batches)
+			fillCPUTime(result.Slowest, batches)
+		}
 		results = append(results, result)
 	}
 	slices.SortFunc(results, func(a, b FunctionCalls) int {

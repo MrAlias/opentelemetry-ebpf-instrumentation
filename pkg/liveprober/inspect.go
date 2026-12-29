@@ -122,6 +122,14 @@ func (m *Manager) inspectionRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"functions": functions})
 	})
+	mux.HandleFunc("GET /v1/dynamic-instrumentation/profile", func(w http.ResponseWriter, r *http.Request) {
+		criteria, err := queryServiceCriteria(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"processes": m.ListProfiles(criteria)})
+	})
 	mux.HandleFunc("GET /v1/dynamic-instrumentation/signature", func(w http.ResponseWriter, r *http.Request) {
 		criteria, err := queryServiceCriteria(r)
 		function := r.URL.Query().Get("function")

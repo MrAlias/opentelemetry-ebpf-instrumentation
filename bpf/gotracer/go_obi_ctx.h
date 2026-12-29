@@ -30,9 +30,10 @@ enum obi_ctx_kind : u8 {
     k_obi_ctx_redis = 5,
     k_obi_ctx_mongo = 6,
     k_obi_ctx_kafka_produce = 7,
+    k_obi_ctx_dynamic = 8,
 };
 
-enum { k_obi_ctx_kind_count = k_obi_ctx_kafka_produce + 1 };
+enum { k_obi_ctx_kind_count = k_obi_ctx_dynamic + 1 };
 
 // saturation cap for the per-kind unstored span counters
 enum { k_obi_ctx_overflow_max = 255 };
@@ -56,7 +57,7 @@ typedef struct obi_ctx_stack {
     // the last span that was not stored, so that its restart is not counted twice
     // and its context survives a reschedule while it runs
     u8 unstored_kind;
-    u8 _pad[7];
+    u8 _pad[6];
     tp_info_t unstored_tp;
 } obi_ctx_stack_t;
 

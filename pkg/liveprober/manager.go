@@ -114,6 +114,7 @@ type Manager struct {
 	allowActions   bool
 	liveActions    func() error
 	calls          *callLog
+	profiles       profileStore
 	now            func() time.Time
 	changed        chan struct{}
 	updated        chan struct{}
@@ -174,6 +175,7 @@ func (m *Manager) UnregisterTarget(pid int) {
 	delete(m.metadata, pid)
 	delete(m.excluded, pid)
 	delete(m.services, pid)
+	m.profiles.remove(pid)
 	for key := range m.suppressed {
 		if key.pid == pid {
 			delete(m.suppressed, key)

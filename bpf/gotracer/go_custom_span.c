@@ -4,6 +4,7 @@
 //go:build obi_bpf_ignore
 
 #include <gotracer/go_common.h>
+#include <gotracer/go_obi_ctx.h>
 #include <shared/custom_span.c>
 
 static __always_inline void go_custom_span_context(struct pt_regs *ctx,
@@ -28,6 +29,7 @@ static __always_inline void go_custom_span_context(struct pt_regs *ctx,
             if (event) {
                 bpf_memcpy(event->span_id, frame->current.span_id, sizeof(event->span_id));
             }
+            go_obi_ctx__end(&goroutine, k_obi_ctx_dynamic, &frame->current);
             go_dynamic_restore(&goroutine, frame);
             bpf_map_delete_elem(&go_dynamic_span_frames, &key);
             go_dynamic_span_prune(&goroutine, 0);
@@ -74,8 +76,11 @@ static __always_inline void go_custom_span_context(struct pt_regs *ctx,
         urand_bytes(frame->current.trace_id, sizeof(frame->current.trace_id));
     }
     urand_bytes(frame->current.span_id, sizeof(frame->current.span_id));
-    if (kind == k_custom_span_kind_start && !go_dynamic_span_push(&goroutine, frame)) {
-        return;
+    if (kind == k_custom_span_kind_start) {
+        if (!go_dynamic_span_push(&goroutine, frame)) {
+            return;
+        }
+        go_obi_ctx__begin(&goroutine, k_obi_ctx_dynamic, &frame->current, stack_off);
     }
     bpf_memcpy(
         event->trace_ctx.trace_id, frame->current.trace_id, sizeof(event->trace_ctx.trace_id));

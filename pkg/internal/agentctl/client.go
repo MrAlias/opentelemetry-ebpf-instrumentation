@@ -28,6 +28,9 @@ const (
 	DetachAction
 	RenewAction
 	DescribeFunction
+	// Heartbeat keeps the spans of a Python or Ruby process going. It returns a number that changes
+	// when the process loads code.
+	Heartbeat
 )
 
 // Request is one command. The operation determines which other fields are sent.
@@ -54,7 +57,8 @@ func (r *Request) encode(buffer *bytes.Buffer) {
 }
 
 func (r *Request) returnsStrings() bool {
-	return r.Operation == List || r.Operation == RenewAction || r.Operation == DescribeFunction
+	return r.Operation == List || r.Operation == RenewAction || r.Operation == DescribeFunction ||
+		r.Operation == Heartbeat
 }
 
 // Exchange implements the private agent protocol used by Java and Node.js.

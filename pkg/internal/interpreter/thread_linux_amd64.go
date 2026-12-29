@@ -19,7 +19,9 @@ import (
 
 const (
 	threadStopTimeout = time.Second
-	remoteCallTimeout = 2 * time.Second
+	// A remote function can wait for a lock of the interpreter. Giving up on it would corrupt the
+	// interpreter, so this is only a last resort.
+	remoteCallTimeout = 30 * time.Second
 	threadPollDelay   = 200 * time.Microsecond
 
 	redZoneSize       = 128
@@ -29,8 +31,9 @@ const (
 	maxExtendedState = 16 << 10
 
 	// Error codes the kernel leaves in rax when a stop interrupts a blocking syscall.
-	errRestartSys   = 512
-	errRestartBlock = 516
+	errRestartSys    = 512
+	errRestartNoHand = 514
+	errRestartBlock  = 516
 )
 
 var (
@@ -206,6 +209,15 @@ func (t *remoteThread) store(text string) (uint64, error) {
 	}
 	_, err := t.memory.WriteAt(data, int64(registers.Rax))
 	return registers.Rax, err
+}
+
+// interruptSyscall makes the system call that the thread waits in fail with EINTR, as it does when
+// a signal arrives. The kernel would restart it otherwise.
+func (t *remoteThread) interruptSyscall() {
+	if code := -int64(t.saved.Rax); code >= errRestartSys && code <= errRestartNoHand {
+		interrupted := -int64(unix.EINTR)
+		t.saved.Rax = uint64(interrupted)
+	}
 }
 
 // call runs a function with the System V calling convention.

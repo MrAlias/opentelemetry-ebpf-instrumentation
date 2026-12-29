@@ -46,7 +46,7 @@ func (r *DynamicRegistry) Target(pid app.PID, tracer *ebpf.ProcessTracer) *Dynam
 	if prior := r.targets[pid]; prior != nil && prior.start == start && prior.tracer == tracer {
 		return prior
 	}
-	t := &DynamicTarget{ctx: r.ctx, timeout: r.timeout, pid: pid, start: start, tracer: tracer, symbols: r.symbols, cookies: map[string]uint64{}}
+	t := &DynamicTarget{ctx: r.ctx, timeout: r.timeout, pid: pid, start: start, tracer: tracer, symbols: r.symbols}
 	_, _ = rand.Read(t.session[:])
 	r.targets[pid] = t
 	return t
@@ -93,9 +93,9 @@ type DynamicTarget struct {
 	port                         uint32
 	token, session, claimedToken [16]byte
 	revision, observed           uint64
-	rpcMu, probesMu, symbolsMu   sync.Mutex
+	rpcMu, symbolsMu             sync.Mutex
+	spans                        agentctl.Spans
 	symbols                      *agentctl.Catalog
-	cookies                      map[string]uint64
 }
 
 func (t *DynamicTarget) LiveSymbolsChanged() bool {
@@ -200,51 +200,7 @@ func (t *DynamicTarget) AttachLiveSpan(pid app.PID, _ uint32, span *config.Custo
 			return nil, errors.New("node arguments are captured as strings")
 		}
 	}
-	t.probesMu.Lock()
-	defer t.probesMu.Unlock()
-	name := span.FunctionSymbol()
-	prior := t.cookies[name]
-	registration, err := t.tracer.RegisterNodeSpan(pid, span, cookie, id, generation)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := t.Command(t.ctx, agentctl.Request{Operation: agentctl.Attach, Name: name, Cookie: cookie}); err != nil {
-		_ = registration.Close()
-		rollback := context.WithoutCancel(t.ctx)
-		_, detachErr := t.Command(rollback, agentctl.Request{Operation: agentctl.Detach, Cookie: cookie})
-		if prior != 0 {
-			_, restoreErr := t.Command(rollback, agentctl.Request{Operation: agentctl.Attach, Name: name, Cookie: prior})
-			err = errors.Join(err, restoreErr)
-		}
-		return nil, errors.Join(err, detachErr)
-	}
-	t.cookies[name] = cookie
-	return &nodeDynamicProbe{target: t, cookie: cookie, name: name, registration: registration}, nil
-}
-
-type nodeDynamicProbe struct {
-	target       *DynamicTarget
-	cookie       uint64
-	name         string
-	registration io.Closer
-	once         sync.Once
-	err          error
-}
-
-func (p *nodeDynamicProbe) Invocations() (uint64, error) {
-	return p.registration.(interface{ Invocations() (uint64, error) }).Invocations()
-}
-
-func (p *nodeDynamicProbe) Close() error {
-	p.target.probesMu.Lock()
-	defer p.target.probesMu.Unlock()
-	_, remoteErr := p.target.Command(context.WithoutCancel(p.target.ctx), agentctl.Request{Operation: agentctl.Detach, Cookie: p.cookie})
-	if p.target.Gone() {
-		remoteErr = nil
-	}
-	if remoteErr == nil && p.target.cookies[p.name] == p.cookie {
-		delete(p.target.cookies, p.name)
-	}
-	p.once.Do(func() { p.err = p.registration.Close() })
-	return errors.Join(remoteErr, p.err)
+	return t.spans.Attach(t.ctx, t, span.FunctionSymbol(), cookie, func() (io.Closer, error) {
+		return t.tracer.RegisterNodeSpan(pid, span, cookie, id, generation)
+	})
 }

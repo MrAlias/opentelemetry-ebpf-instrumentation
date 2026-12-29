@@ -26,7 +26,7 @@ type DynamicInstrumentationConfig struct {
 	MaxProbes            int           `yaml:"max_probes"`
 	// AllowActions permits rules to change how instrumented processes execute.
 	AllowActions bool `yaml:"allow_actions" env:"OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ALLOW_ACTIONS"`
-	// InterpreterAgents permits OBI to load an agent into running Python and Ruby processes, which actions on their functions need.
+	// InterpreterAgents permits OBI to load an agent into running Python and Ruby processes, which spans and actions on their functions need.
 	InterpreterAgents bool                         `yaml:"interpreter_agents" env:"OTEL_EBPF_DYNAMIC_INSTRUMENTATION_INTERPRETER_AGENTS"`
 	Rules             []DynamicInstrumentationRule `yaml:"rules"`
 }

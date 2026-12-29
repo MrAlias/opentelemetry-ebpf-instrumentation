@@ -1,9 +1,28 @@
 # Evaluates each line of standard input and prints the outcome.
 import asyncio
 import decimal
+import fcntl
 import functools
+import json
 import select
 import sys
+
+
+messages = []
+
+
+def record(descriptor, request, message, mutate):
+    messages.append(message[1:-1].decode())
+
+
+def recorded():
+    """Returns what the agent told OBI since the last time."""
+    taken = json.dumps(messages)
+    messages.clear()
+    return taken
+
+
+fcntl.ioctl = record
 
 
 def announce(function):
@@ -38,6 +57,39 @@ async def fetch(url):
     return "fetched " + url
 
 
+async def step(name):
+    await asyncio.sleep(0)
+    return name
+
+
+async def race():
+    return await asyncio.gather(step("a"), step("b"))
+
+
+class Unprintable:
+    def __init__(self, secret):
+        self.secret = secret
+
+    def __repr__(self):
+        raise SystemExit("the agent must not run code of the application")
+
+    __str__ = __repr__
+
+
+def ignore(value):
+    pass
+
+
+def nested(value, factor=2):
+    return closure(value)(charge_twice(factor))
+
+
+def charge_twice(value):
+    if value < 0:
+        raise ValueError("negative")
+    return value * 2
+
+
 def countdown(start):
     while start:
         yield start
@@ -68,9 +120,10 @@ class Cart(Base):
 
 Decimal = decimal.Decimal
 run = asyncio.run
+idle = "idle" in sys.argv
 print("ready", flush=True)
 while True:
-    if not select.select([sys.stdin], [], [], 0.05)[0]:
+    if not idle and not select.select([sys.stdin], [], [], 0.05)[0]:
         continue
     line = sys.stdin.readline()
     if not line:

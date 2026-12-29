@@ -1,8 +1,8 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package interpreter changes how functions of Python and Ruby processes execute. It loads an
-// agent into the interpreter the first time that a process needs one.
+// Package interpreter records and changes how functions of Python and Ruby processes execute. It
+// loads an agent into the interpreter the first time that a process needs one.
 package interpreter // import "go.opentelemetry.io/obi/pkg/internal/interpreter"
 
 import (
@@ -13,9 +13,14 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/gobwas/glob"
 
 	"go.opentelemetry.io/obi/pkg/appolly/app"
 	"go.opentelemetry.io/obi/pkg/appolly/app/svc"
@@ -31,10 +36,13 @@ const (
 	attachRetryDelay = 5 * time.Second
 	readyPollDelay   = 20 * time.Millisecond
 	allSymbols       = "*"
+	// The agents pause spans that OBI has not asked for in 30 seconds.
+	heartbeatInterval = 5 * time.Second
 )
 
-// Tracer attaches spans to the native code of the interpreter.
+// Tracer receives the spans of the agent, and attaches others to the native code of the interpreter.
 type Tracer interface {
+	RegisterNodeSpan(app.PID, *config.CustomSpanSpec, uint64, string, uint64) (io.Closer, error)
 	AttachLiveSpan(app.PID, uint32, *config.CustomSpanSpec, uint64, string, uint64) (io.Closer, error)
 	ResolveLiveSymbols(app.PID, string) ([]string, error)
 }
@@ -49,12 +57,12 @@ type Registry struct {
 
 func NewRegistry(ctx context.Context, cfg config.DynamicInstrumentationConfig) *Registry {
 	return &Registry{
-		ctx: ctx, timeout: cfg.RequestTimeout, enabled: cfg.AllowActions && cfg.InterpreterAgents,
+		ctx: ctx, timeout: cfg.RequestTimeout, enabled: cfg.InterpreterAgents,
 		targets: map[app.PID]*Target{},
 	}
 }
 
-// Supports reports whether actions on a process need an agent of this package.
+// Supports reports whether functions of a process need an agent of this package.
 func Supports(kind svc.InstrumentableType) bool { return languages[kind] != nil }
 
 func (r *Registry) Target(pid app.PID, kind svc.InstrumentableType, tracer Tracer) *Target {
@@ -67,7 +75,7 @@ func (r *Registry) Target(pid app.PID, kind svc.InstrumentableType, tracer Trace
 	t := &Target{Tracer: tracer, ctx: r.ctx, timeout: r.timeout, enabled: r.enabled, pid: pid, start: start, language: languages[kind]}
 	_, _ = rand.Read(t.session[:])
 	_, _ = rand.Read(t.token[:])
-	t.endpoint = "obi-actions-" + rand.Text()
+	t.endpoint = "obi-agent-" + rand.Text()
 	r.targets[pid] = t
 	return t
 }
@@ -78,7 +86,7 @@ func (r *Registry) Remove(pid app.PID) {
 	delete(r.targets, pid)
 }
 
-// Target is a Python or Ruby process. Its spans cover only the native code of the interpreter.
+// Target is a Python or Ruby process.
 type Target struct {
 	Tracer
 	ctx            context.Context
@@ -95,25 +103,96 @@ type Target struct {
 	injected  time.Time
 	injectErr error
 
+	spans     agentctl.Spans
+	heartbeat sync.Once
+	// watching is set once a rule has a pattern, which can match functions of code that loads later.
+	watching, changed atomic.Bool
+
 	retryMu sync.Mutex
 	retryAt time.Time
 }
 
-// ResolveLiveSymbols lists the functions of the application. Patterns of span rules match
-// native functions instead, and never load the agent.
+// ResolveLiveSymbols lists functions of the application. A pattern that matches none can still
+// match native functions of the interpreter.
 func (t *Target) ResolveLiveSymbols(pid app.PID, pattern string) ([]string, error) {
-	if !t.enabled || pattern != allSymbols {
+	if !t.enabled {
 		return t.Tracer.ResolveLiveSymbols(pid, pattern)
 	}
-	return t.Command(t.ctx, agentctl.Request{Operation: agentctl.List})
+	matcher, err := glob.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	names, err := t.Command(t.ctx, agentctl.Request{Operation: agentctl.List})
+	if err != nil {
+		t.retryLater()
+		return nil, err
+	}
+	if pattern == allSymbols {
+		return names, nil
+	}
+	t.watching.Store(true)
+	t.keepAlive()
+	matched := slices.DeleteFunc(names, func(name string) bool { return name != pattern && !matcher.Match(name) })
+	if len(matched) > 0 {
+		return matched, nil
+	}
+	if native, err := t.Tracer.ResolveLiveSymbols(pid, pattern); err == nil {
+		return native, nil
+	}
+	return nil, fmt.Errorf("no loaded %s function matches %q", t.language.name, pattern)
 }
 
 func (t *Target) AttachLiveSpan(pid app.PID, ns uint32, span *config.CustomSpanSpec, cookie uint64, id string, generation uint64) (io.Closer, error) {
-	link, err := t.Tracer.AttachLiveSpan(pid, ns, span, cookie, id, generation)
-	if err != nil {
-		return nil, fmt.Errorf("%s functions support actions but not spans: %w", t.language.name, err)
+	// Unlike functions of the application, native ones have no module or class in their name.
+	if !span.IsFunctionSpan() || !strings.ContainsAny(span.FunctionSymbol(), ".#") {
+		return t.Tracer.AttachLiveSpan(pid, ns, span, cookie, id, generation)
 	}
-	return link, nil
+	for _, attr := range span.Attrs {
+		if !attr.Type.IsString() {
+			return nil, fmt.Errorf("%s arguments are captured as strings", t.language.name)
+		}
+	}
+	attached, err := t.spans.Attach(t.ctx, t, span.FunctionSymbol(), cookie, func() (io.Closer, error) {
+		return t.RegisterNodeSpan(pid, span, cookie, id, generation)
+	})
+	if err != nil {
+		t.retryLater()
+		return nil, err
+	}
+	t.keepAlive()
+	return attached, nil
+}
+
+// keepAlive tells the agent that OBI still wants its spans, and notices when code loads.
+func (t *Target) keepAlive() {
+	t.heartbeat.Do(func() { go t.sendHeartbeats() })
+}
+
+func (t *Target) sendHeartbeats() {
+	ticker := time.NewTicker(heartbeatInterval)
+	defer ticker.Stop()
+	var loaded string
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if t.Gone() {
+			return
+		}
+		if !t.spans.Active() && !t.watching.Load() {
+			continue
+		}
+		reply, err := t.Command(t.ctx, agentctl.Request{Operation: agentctl.Heartbeat})
+		if err != nil || len(reply) != 1 {
+			continue
+		}
+		if loaded != "" && loaded != reply[0] && t.watching.Load() {
+			t.changed.Store(true)
+		}
+		loaded = reply[0]
+	}
 }
 
 // AttachLiveAction changes how a function executes until the returned closer is
@@ -121,18 +200,26 @@ func (t *Target) AttachLiveSpan(pid app.PID, ns uint32, span *config.CustomSpanS
 func (t *Target) AttachLiveAction(_ app.PID, action *config.DynamicActionSpec, expires time.Time) (io.Closer, error) {
 	attached, err := agentctl.AttachAction(t.ctx, t, action, expires)
 	if err != nil {
-		if t.enabled {
-			t.retryMu.Lock()
-			t.retryAt = time.Now().Add(attachRetryDelay)
-			t.retryMu.Unlock()
-		}
+		t.retryLater()
 		return nil, err
 	}
 	return attached, nil
 }
 
-// LiveSymbolsChanged asks for another attempt some time after an action could not be attached.
+func (t *Target) retryLater() {
+	if !t.enabled {
+		return
+	}
+	t.retryMu.Lock()
+	defer t.retryMu.Unlock()
+	t.retryAt = time.Now().Add(attachRetryDelay)
+}
+
+// LiveSymbolsChanged reports that the process loaded code, or that it is time to retry a failure.
 func (t *Target) LiveSymbolsChanged() bool {
+	if t.changed.Swap(false) {
+		return true
+	}
 	t.retryMu.Lock()
 	defer t.retryMu.Unlock()
 	if t.retryAt.IsZero() || time.Now().Before(t.retryAt) {
@@ -155,7 +242,7 @@ func (t *Target) Gone() bool {
 // Command sends a request to the agent, and loads the agent first when it is not there.
 func (t *Target) Command(parent context.Context, request agentctl.Request) ([]string, error) {
 	if !t.enabled {
-		return nil, fmt.Errorf("changing %s functions requires dynamic_instrumentation.interpreter_agents: true", t.language.name)
+		return nil, fmt.Errorf("%s functions require dynamic_instrumentation.interpreter_agents: true", t.language.name)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

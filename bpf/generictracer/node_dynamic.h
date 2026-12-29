@@ -77,8 +77,11 @@ static __always_inline void node_dynamic_ready_event(const char *path, u64 pid_t
     bpf_ringbuf_submit(event, get_flags());
 }
 
-static __always_inline void
-node_dynamic_start(const char *path, u64 pid_tgid, const struct node_dynamic_key *key, u64 cookie) {
+static __always_inline void node_dynamic_start(const char *path,
+                                               u64 pid_tgid,
+                                               const struct node_dynamic_key *key,
+                                               u64 cookie,
+                                               const tp_info_t *request) {
     unsigned char payload[k_node_dynamic_start_len];
     if (bpf_probe_read_user(payload, sizeof(payload), path + k_node_dynamic_payload_offset) ||
         payload[sizeof(payload) - 1] != '\0') {
@@ -98,13 +101,10 @@ node_dynamic_start(const char *path, u64 pid_tgid, const struct node_dynamic_key
             bpf_memcpy(tp->trace_id, parent->tp.trace_id, sizeof(tp->trace_id));
             bpf_memcpy(tp->parent_id, parent->tp.span_id, sizeof(tp->parent_id));
             tp->flags = parent->tp.flags;
-        } else {
-            const tp_info_t *ctx = bpf_map_lookup_elem(&node_dynamic_requests, &pid_tgid);
-            if (ctx) {
-                bpf_memcpy(tp->trace_id, (void *)ctx->trace_id, sizeof(tp->trace_id));
-                bpf_memcpy(tp->parent_id, (void *)ctx->span_id, sizeof(tp->parent_id));
-                tp->flags = ctx->flags;
-            }
+        } else if (request) {
+            bpf_memcpy(tp->trace_id, (void *)request->trace_id, sizeof(tp->trace_id));
+            bpf_memcpy(tp->parent_id, (void *)request->span_id, sizeof(tp->parent_id));
+            tp->flags = request->flags;
         }
     }
     tp->ts = bpf_ktime_get_ns();
@@ -148,11 +148,12 @@ static __always_inline void node_dynamic_end(const char *path,
     bpf_map_delete_elem(&node_dynamic_calls, key);
 }
 
-static __always_inline int handle_node_dynamic(const char *path, u64 pid_tgid, unsigned char op) {
-    if (op == 'r') {
-        node_dynamic_ready_event(path, pid_tgid);
-        return 0;
-    }
+// Tracks the calls that an agent inside a process reports. Finds the request that a call belongs
+// to with request_trace, unless the call runs inside another one.
+static __always_inline int handle_dynamic_call(const char *path,
+                                               u64 pid_tgid,
+                                               unsigned char op,
+                                               const tp_info_t *(*request_trace)(u64)) {
     unsigned char payload[k_node_dynamic_key_hex_len];
     struct node_dynamic_key key = {.pid = pid_from_pid_tgid(pid_tgid)};
     u64 cookie = 0;
@@ -173,7 +174,7 @@ static __always_inline int handle_node_dynamic(const char *path, u64 pid_tgid, u
         return 0;
     }
     if (op == 's') {
-        node_dynamic_start(path, pid_tgid, &key, cookie);
+        node_dynamic_start(path, pid_tgid, &key, cookie, request_trace(pid_tgid));
         return 0;
     }
     const struct node_dynamic_context *context = bpf_map_lookup_elem(&node_dynamic_calls, &key);
@@ -189,4 +190,16 @@ static __always_inline int handle_node_dynamic(const char *path, u64 pid_tgid, u
         node_dynamic_end(path, &key, context);
     }
     return 0;
+}
+
+static __always_inline const tp_info_t *node_request_trace(u64 pid_tgid) {
+    return bpf_map_lookup_elem(&node_dynamic_requests, &pid_tgid);
+}
+
+static __always_inline int handle_node_dynamic(const char *path, u64 pid_tgid, unsigned char op) {
+    if (op == 'r') {
+        node_dynamic_ready_event(path, pid_tgid);
+        return 0;
+    }
+    return handle_dynamic_call(path, pid_tgid, op, node_request_trace);
 }

@@ -18,3 +18,5 @@ func withThread(_, _ int, _ func(*remoteThread) error) error {
 func (*remoteThread) store(string) (uint64, error) { return 0, errors.ErrUnsupported }
 
 func (*remoteThread) call(uint64, ...uint64) (uint64, error) { return 0, errors.ErrUnsupported }
+
+func (*remoteThread) interruptSyscall() {}

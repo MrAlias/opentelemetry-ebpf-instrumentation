@@ -4,6 +4,7 @@ Dynamic instrumentation adds internal spans to running processes without restart
 OBI. OBI discovers processes and instruments native/Go functions with uprobes.
 For Java, its injectable Byte Buddy agent instruments methods with enter/exit advice.
 For Node.js, its injected agent wraps exported CommonJS functions and methods.
+For Python and Ruby, an agent that OBI loads on demand replaces the functions.
 Configure it separately from application discovery and log enrichment:
 
 ```yaml
@@ -333,24 +334,10 @@ For Node.js:
 
 ### Python and Ruby actions
 
-OBI has no agent in these processes for spans, so it loads a small one the first time that you
-list the functions of a process or apply an action to it. This has its own switch, because OBI
-stops a thread of the process with `ptrace` for a moment to do so:
+The [agent that records spans](#python-and-ruby-functions-and-values) carries out these actions
+too, so set `interpreter_agents: true` along with `allow_actions: true`. Any kernel that OBI
+supports works. As for Java and Node.js, an action stops 30 seconds after OBI last renewed it.
 
-```yaml
-dynamic_instrumentation:
-  allow_actions: true
-  interpreter_agents: true
-```
-
-It requires CPython 3.8 or CRuby 3.0 or newer, amd64, and `CAP_SYS_PTRACE`. Any kernel that OBI
-supports works. The agent only listens on a Unix socket in the network namespace of the process,
-and stays there until the process exits. As for Java and Node.js, an action stops 30 seconds after
-OBI last renewed it.
-
-- Functions are named `package.module.function` and `package.module.Class.method` in Python, with
-  `__main__` for the script, and `Shop::Cart#method` or `Shop::Cart.method` in Ruby. The standard
-  library and functions written in C are excluded.
 - Constants are JSON, such as `7`, `null`, or `{"ok":true}`. Text that is not valid JSON is a
   string, and `zero` is `None` or `nil`. A condition or a replaced argument uses the type of the
   argument that was passed. When the value does not fit that type, the call runs unchanged.
@@ -359,19 +346,6 @@ OBI last renewed it.
   changes the function below its decorators. Coroutines are supported, generators are not.
 - In Ruby, `arg0` is the first parameter, and keywords follow the positional ones. A default that
   the caller did not pass matches no condition.
-- The agent starts when the main thread of Python, or any thread of Ruby, next runs code. Until
-  then requests fail with an error that says so, and OBI retries the actions of a rule. A simple
-  server without traffic starts it with the next request. A Python main thread that waits
-  forever, for example in `Thread.join`, never does.
-- Each process of a preforking server, such as Gunicorn or Puma, has its own agent.
-- Spans are not available for Python and Ruby functions, so the counters of a dry run are the way
-  to see which calls an action matches.
-
-The tests need root, and Python or Ruby:
-
-```sh
-sudo go test ./pkg/internal/interpreter
-```
 
 To run the live tests of native actions on a supported kernel:
 
@@ -475,7 +449,7 @@ input has no file to watch.
 | `watch_interval` | `1s` | Configuration polling interval. |
 | `request_timeout` | `10s` | Maximum wait for asynchronous discovery in an API response. |
 | `ttl` | `5m` | Expiry of incomplete span pairs and inherited goroutine context, not attached probes. |
-| `interpreter_agents` | `false` | Lets OBI load an agent into Python and Ruby processes for [actions](#python-and-ruby-actions). |
+| `interpreter_agents` | `false` | Lets OBI load an agent into [Python and Ruby](#python-and-ruby-functions-and-values) processes. |
 | `max_probes` | `1024` | Maximum concurrently managed PID/function probes. |
 | `symbol_cache_entries` | `32` | Maximum executable identities in each tracer's LRU. |
 | `symbol_cache_bytes` | `67108864` | Total estimated symbol storage per tracer's LRU. |
@@ -832,4 +806,70 @@ invocation counters, and removal:
 OBI_NODE_AGENT_DIR="$PWD/pkg/internal/nodejs" \
   go test -tags node_live -run '^TestNodeDynamicSpansLive$' -timeout 2m \
   ./pkg/internal/ebpf/generictracer
+```
+
+## Python and Ruby functions and values
+
+OBI loads an agent into a Python or Ruby process the first time that you list its functions, or
+that a rule selects it. This has its own switch, because OBI stops a thread of the process with
+`ptrace` for a moment to do so:
+
+```yaml
+dynamic_instrumentation:
+  listen_address: 127.0.0.1:8089
+  interpreter_agents: true
+  rules:
+    - service:
+        - open_ports: "8000"
+      spans:
+        - name: checkout
+          on:
+            function_span: "shop.cart.*"
+```
+
+It requires CPython 3.8 or CRuby 3.0 or newer, amd64, and `CAP_SYS_PTRACE`. The agent listens on a
+Unix socket in the network namespace of the process, and stays there until the process exits. Each
+process of a preforking server, such as Gunicorn or Puma, has its own agent.
+
+| Pattern | Matches |
+| --- | --- |
+| `shop.cart.total` | A function of the Python module `shop.cart`. |
+| `shop.cart.Cart.total` | A method of a Python class. |
+| `__main__.*` | Functions of the Python script that was started. |
+| `Shop::Cart#total` | An instance method in Ruby. |
+| `Shop::Cart.create` | A method of the Ruby class or module itself. |
+
+The standard library, functions written in C, and Python generators are excluded. A Python span
+covers the function below its decorators, and a span of a coroutine lasts until it finishes. New
+modules appear within a few seconds. Spans support `function_span`.
+
+Arguments are `arg0` to `arg11` in the order of the parameters, then come `return0` and
+`exception.message`. `self` is `arg0` in Python and is left out in Ruby. Ruby omits a default that
+the caller did not pass. Values are limited to 127 bytes, and all values of a call to 1900 bytes.
+To avoid side effects, the agent does not call methods such as `__repr__` or `inspect`. It
+shows lists, dictionaries, and the fields of objects up to two levels deep, such as
+`Order(id=7, code='FROG20')`. This can expose application data.
+
+Spans join the trace of the request that OBI observed, and requests that the function sends become
+their children. With an active span of the OpenTelemetry SDK, that span is the parent, and SDK
+spans that start inside the function are children of the dynamic span. Some limits apply:
+
+- For asyncio, OBI [links tasks to requests](python-asyncio-context-propagation.md) with symbols of
+  the interpreter. Images without them, such as `python:3.12-slim`, start a new trace for the outermost
+  dynamic call. The calls inside it are still linked.
+- With gevent, eventlet, or a Ruby fiber scheduler, many requests share a thread. The dynamic calls of
+  one request are linked to each other, but outgoing requests are not linked to them, and OBI can
+  assign the outermost call to another request of the same thread.
+
+A recorded call takes about 15 microseconds longer, so do not select functions that run in tight
+loops. When OBI exits without cleaning up, the agent stops recording after 30 seconds.
+
+The agent reports calls with an ioctl on file descriptor 0 that no driver handles, like the one
+for Java. BPF shares its limits with Node: up to 256 functions and 4096 calls at a time.
+
+The tests need root, and Python or Ruby. `OBI_TEST_INTERPRETERS` can list more interpreters,
+separated by colons:
+
+```sh
+sudo go test ./pkg/internal/interpreter
 ```

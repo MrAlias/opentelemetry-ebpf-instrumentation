@@ -26,34 +26,36 @@ type language struct {
 	library          string
 	// perThread is set when only the thread that schedules code runs it.
 	perThread bool
-	// runs names what has to execute code before the agent starts.
-	runs   string
-	loader string
-	agent  string
+	loader    string
+	agent     string
 	// schedule makes the interpreter evaluate the C string at code when it is safe.
 	schedule func(thread *remoteThread, symbols map[string]uint64, code uint64) error
+	// wake makes the main thread run scheduled code although it waits, for example for a request.
+	wake func(thread *remoteThread, symbols map[string]uint64, code string) error
 }
 
 var languages = map[svc.InstrumentableType]*language{
 	svc.InstrumentablePython: {
 		name: "Python", oldest: "CPython 3.8", requires: "PyConfig_InitPythonConfig", library: "libpython",
-		agent: pythonAgent, runs: "the main thread",
+		agent: pythonAgent,
 		loader: `try:
     exec(compile(__import__("base64").b64decode("%s"), "<obi>", "exec"), {"__name__": "obi", "ENDPOINT": "%s", "TOKEN": "%x"})
 except BaseException:
     pass
 `,
 		schedule: schedulePython,
+		wake:     wakePython,
 	},
 	svc.InstrumentableRuby: {
 		name: "Ruby", oldest: "CRuby 3.0", requires: "rb_ractor_local_storage_value_newkey", library: "libruby",
-		perThread: true, agent: rubyAgent, runs: "the process",
+		perThread: true, agent: rubyAgent,
 		loader: `begin
   Module.new.module_eval("%s".unpack1("m").force_encoding("UTF-8").prepend("ENDPOINT = '%s'; TOKEN = '%x'; "), "(obi)")
 rescue Exception
 end
 `,
 		schedule: scheduleRuby,
+		wake:     wakeRuby,
 	},
 }
 
@@ -71,6 +73,40 @@ func schedulePython(thread *remoteThread, symbols map[string]uint64, code uint64
 		err = errors.New("the interpreter has too many pending calls")
 	}
 	return err
+}
+
+// startThread keeps the main thread stopped only while it starts another one. It gets the original
+// function when gevent replaced it.
+const startThread = `(lambda modules: (
+    modules["gevent.monkey"].get_original("_thread", "start_new_thread") if "gevent.monkey" in modules
+    else modules["_thread"].start_new_thread
+)(exec, (__import__("base64").b64decode("%s"), {})))(__import__("sys").modules)
+`
+
+// wakePython runs code right away, like a C function that calls back into Python. That is allowed
+// because a thread that waits in a system call has released the interpreter lock.
+func wakePython(thread *remoteThread, symbols map[string]uint64, code string) error {
+	ensure, release, run := symbols["PyGILState_Ensure"], symbols["PyGILState_Release"], symbols["PyRun_SimpleString"]
+	if ensure == 0 || release == 0 || run == 0 {
+		return errors.New("the interpreter does not export the functions that OBI needs")
+	}
+	address, err := thread.store(fmt.Sprintf(startThread, base64.StdEncoding.EncodeToString([]byte(code))))
+	if err != nil {
+		return err
+	}
+	state, err := thread.call(ensure)
+	if err != nil {
+		return err
+	}
+	_, runErr := thread.call(run, address)
+	_, releaseErr := thread.call(release, state)
+	return errors.Join(runErr, releaseErr)
+}
+
+// wakeRuby interrupts the system call. Ruby then checks for scheduled code before it waits again.
+func wakeRuby(thread *remoteThread, _ map[string]uint64, _ string) error {
+	thread.interruptSyscall()
+	return nil
 }
 
 func scheduleRuby(thread *remoteThread, symbols map[string]uint64, code uint64) error {

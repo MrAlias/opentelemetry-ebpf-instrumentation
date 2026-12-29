@@ -24,6 +24,8 @@ import (
 const (
 	busyRetryDelay = 10 * time.Millisecond
 	threadWait     = 200 * time.Millisecond
+	// How long an interpreter can take to run scheduled code before OBI wakes its main thread.
+	idleWait = time.Second
 	// A Ruby thread runs the agent only once it wakes up, so try a few of them.
 	maxThreads = 8
 )
@@ -50,6 +52,8 @@ func (l *language) inject(pid app.PID, code string, deadline time.Time, ready fu
 		wanted = maxThreads
 	}
 	scheduled := map[int]bool{}
+	woken := false
+	idleAt := time.Now().Add(idleWait)
 	for time.Now().Before(deadline) {
 		threads, err := threadsOf(pid)
 		if err != nil {
@@ -74,12 +78,19 @@ func (l *language) inject(pid app.PID, code string, deadline time.Time, ready fu
 		if len(scheduled) > 0 && ready(time.Now().Add(threadWait)) {
 			return nil
 		}
+		if len(scheduled) > 0 && !woken && time.Now().After(idleAt) {
+			err := withThread(int(pid), int(pid), func(thread *remoteThread) error { return l.wake(thread, symbols, code) })
+			if err != nil && !errors.Is(err, errThreadBusy) {
+				return err
+			}
+			woken = err == nil
+		}
 		time.Sleep(busyRetryDelay)
 	}
 	if len(scheduled) == 0 {
 		return errors.New("every thread is busy, so OBI could not load its agent; try again when the process is less busy")
 	}
-	return fmt.Errorf("%s has not run any %s code since OBI scheduled its agent, so the agent did not start yet", l.runs, l.name)
+	return fmt.Errorf("the process has not run any %s code since OBI scheduled its agent, so the agent did not start yet", l.name)
 }
 
 // threadsOf lists the threads of a process, the main one first.

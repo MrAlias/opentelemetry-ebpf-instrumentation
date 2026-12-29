@@ -6,10 +6,13 @@
 
 import _socket
 import _thread
+import contextvars
+import datetime
 import decimal
 import functools
 import hmac
 import inspect
+import itertools
 import json
 import os
 import re
@@ -27,7 +30,19 @@ MAX_SYMBOL_BYTES = 65536
 MAX_CATALOG_BYTES = 64 * 1024 * 1024
 MAX_DEPTH = 5
 MAX_REQUEST = 2 * 65536
-LIST, CLAIM, ACT, DETACH_ACTION, RENEW_ACTION, DESCRIBE = 1, 4, 5, 6, 7, 8
+LIST, ATTACH, DETACH, CLAIM, ACT, DETACH_ACTION, RENEW_ACTION, DESCRIBE, HEARTBEAT = range(1, 10)
+# Spans pause while OBI has not sent a request for this long.
+SPAN_LEASE_SECONDS = 30
+# OBI recognizes this ioctl on descriptor 0, and the first byte of its argument.
+IOCTL_REQUEST = 0x0B10B1
+IOCTL_OPERATION = b"\x0b"
+MAX_ARGS = 12
+MAX_VALUE_BYTES = 127
+MAX_PAYLOAD = 1900
+MAX_RENDER_DEPTH = 2
+MAX_RENDER_ITEMS = 8
+SCALARS = (bool, int, float, decimal.Decimal, datetime.datetime, datetime.date, datetime.time, datetime.timedelta)
+NO_ID = "0" * 16
 COMPARABLE = (str, int, float, decimal.Decimal)
 UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_ASYNC_GENERATOR | inspect.CO_ITERABLE_COROUTINE
 STDLIB = getattr(sys, "stdlib_module_names", ())
@@ -48,6 +63,11 @@ def unpatched(module, name):
             pass
     return getattr(sys.modules[module], name)
 
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Some minimal builds lack it. Spans need it, actions do not.
 
 start_thread = unpatched("_thread", "start_new_thread")
 monotonic = time.monotonic
@@ -110,8 +130,218 @@ class Action:
         return now < self.expires and now - self.renewed < ACTION_LEASE_SECONDS
 
 
+def render(value, depth=0):
+    """Describes a value without running code of the application, which could be slow or have effects."""
+    kind = type(value)
+    if value is None or kind in SCALARS:
+        return str(value)
+    if isinstance(value, str):
+        text = str.__getitem__(value, slice(MAX_VALUE_BYTES))
+        return text if depth == 0 else str.__repr__(text)
+    if depth < MAX_RENDER_DEPTH:
+        nested = functools.partial(render, depth=depth + 1)
+        if kind in (list, tuple, set, frozenset):
+            opening, closing = {list: "[]", tuple: "()"}.get(kind, "{}")
+            return opening + ", ".join(map(nested, itertools.islice(value, MAX_RENDER_ITEMS))) + closing
+        if kind is dict:
+            items = itertools.islice(value.items(), MAX_RENDER_ITEMS)
+            return "{" + ", ".join(nested(key) + ": " + nested(item) for key, item in items) + "}"
+        if not isinstance(value, (type, types.ModuleType, types.FunctionType)):
+            try:
+                fields = object.__getattribute__(value, "__dict__")
+            except AttributeError:
+                fields = None
+            if type(fields) is dict and fields:
+                items = itertools.islice(fields.items(), MAX_RENDER_ITEMS)
+                return kind.__name__ + "(" + ", ".join("%s=%s" % (name, nested(item)) for name, item in items) + ")"
+    return "<" + kind.__name__ + ">"
+
+
+def attribute(value):
+    try:
+        text = render(value)
+    except Exception:
+        text = "<" + type(value).__name__ + ">"
+    return text.encode("utf-8", "replace")[:MAX_VALUE_BYTES].decode("utf-8", "ignore")
+
+
+# The innermost call that is being reported. New tasks inherit it.
+current_call = contextvars.ContextVar("obi_call", default=None)
+# What OBI believes to run on this thread. Unlike threading.local, gevent does not patch this.
+thread_state = unpatched("_thread", "_local")()
+invocations = itertools.count(int.from_bytes(os.urandom(7), "big"))
+last_request = monotonic()
+
+
+def spans_wanted():
+    return monotonic() - last_request < SPAN_LEASE_SECONDS
+
+
+def signal(message):
+    try:
+        fcntl.ioctl(0, IOCTL_REQUEST, bytearray(IOCTL_OPERATION + message.encode("utf-8", "replace") + b"\0"), True)
+    except OSError:
+        pass  # No driver knows this request. OBI saw it when the system call started.
+
+
+def activate(call):
+    """Tells OBI which call the requests of this thread belong to."""
+    if call is not None and not call.active:
+        call = None
+    if getattr(thread_state, "call", None) is not call:
+        thread_state.call = call
+        signal("c" + (call.key if call else NO_ID + NO_ID))
+
+
+def in_greenlet():
+    greenlet = sys.modules.get("greenlet")
+    return greenlet is not None and greenlet.getcurrent().parent is not None
+
+
+def sdk_parent():
+    """Returns the OpenTelemetry modules and the context of the active span of the application."""
+    trace, context = sys.modules.get("opentelemetry.trace"), sys.modules.get("opentelemetry.context")
+    if trace is None or context is None:
+        return None
+    parent = trace.get_current_span().get_span_context()
+    return (trace, context, parent) if parent.is_valid else None
+
+
+class Call:
+    """One call of a function that has a span."""
+
+    def __init__(self, cookie, hook, args, kwargs):
+        previous = current_call.get()
+        while previous is not None and not previous.active:
+            previous = previous.previous
+        self.previous = previous
+        self.key = cookie.hex() + "%016x" % next(invocations)
+        self.span_id = os.urandom(8).hex()
+        self.attributes = {}
+        self.detach = None
+        for index in range(min(len(hook.parameters), MAX_ARGS)):
+            value = hook.value(index, args, kwargs)
+            if value is not MISSING:
+                self.attributes["arg%d" % index] = attribute(value)
+
+        try:
+            sdk = sdk_parent()
+        except Exception:
+            sdk = None
+        self.sdk = sdk is not None
+        # The application left its trace on purpose, inside a call that belongs to that trace.
+        new_root = previous is not None and previous.sdk and not self.sdk
+        parent_id, self.flags = NO_ID, 1
+        if self.sdk:
+            parent = sdk[2]
+            self.trace_id, parent_id, self.flags = "%032x" % parent.trace_id, "%016x" % parent.span_id, int(parent.trace_flags)
+        elif previous is not None and not new_root:
+            self.trace_id, parent_id, self.flags = previous.trace_id, previous.span_id, previous.flags
+        else:
+            self.trace_id = os.urandom(16).hex()
+
+        # Without a span of the application, OBI looks for the request that this call belongs to.
+        adopt = not self.sdk and not new_root
+        if adopt:
+            activate(previous)
+        self.active = True
+        self.started = time.perf_counter_ns()
+        signal("s%s%s%s%s%02x%d" % (self.key, self.trace_id, self.span_id, parent_id, self.flags & 255, adopt))
+        thread_state.call = self
+        if in_greenlet():
+            # Other greenlets run on this thread before the call ends.
+            activate(None)
+        self.token = current_call.set(self)
+        if self.sdk:
+            self.attach_sdk(*sdk)
+
+    def attach_sdk(self, trace, context, parent):
+        try:
+            own = trace.SpanContext(
+                parent.trace_id, int(self.span_id, 16), False, parent.trace_flags, parent.trace_state
+            )
+            token = context.attach(trace.set_span_in_context(trace.NonRecordingSpan(own)))
+            self.detach = lambda: context.detach(token)
+        except Exception:
+            pass
+
+    def finish(self, result=None, error=None):
+        try:
+            duration = time.perf_counter_ns() - self.started
+            if self.detach is not None:
+                self.detach()
+            if error is None:
+                self.attributes["return0"] = attribute(result)
+            else:
+                self.attributes["exception.message"] = self.message(error)
+            signal("e" + self.key + self.payload(duration, error is not None))
+        except Exception:
+            pass
+        finally:
+            self.active = False
+            try:
+                current_call.reset(self.token)
+            except ValueError:
+                pass  # The coroutine was closed from another context.
+            if getattr(thread_state, "call", None) is self:
+                activate(None if in_greenlet() else self.previous)
+
+    @staticmethod
+    def message(error):
+        try:
+            return attribute(str(error) or type(error).__name__)
+        except Exception:
+            return type(error).__name__
+
+    def payload(self, duration, failed):
+        record = {
+            "v": 1, "name": "dynamic", "tid": self.trace_id, "sid": self.span_id,
+            "durNs": str(duration), "status": 2 if failed else 0, "attrs": self.attributes,
+        }
+        for index in range(MAX_ARGS - 1, -2, -1):
+            text = json.dumps(record, ensure_ascii=False)
+            if len(text.encode("utf-8", "replace")) <= MAX_PAYLOAD:
+                break
+            # Results and errors matter more than the last arguments.
+            self.attributes.pop("arg%d" % index, None)
+        return text
+
+
+class Steps:
+    """Runs a coroutine, and tells OBI each time that it resumes or waits."""
+
+    def __init__(self, coroutine, call):
+        self.coroutine, self.call = coroutine, call
+
+    def __await__(self):
+        return self
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self.send(None)
+
+    def step(self, advance, *args):
+        before = getattr(thread_state, "call", None)
+        activate(self.call)
+        try:
+            return advance(*args)
+        finally:
+            activate(before)
+
+    def send(self, value):
+        return self.step(self.coroutine.send, value)
+
+    def throw(self, *error):
+        return self.step(self.coroutine.throw, *error)
+
+    def close(self):
+        return self.step(self.coroutine.close)
+
+
 class Hook:
-    """Replaces the code of one function while it has an action."""
+    """Replaces the code of one function while it has an action or a span."""
 
     def __init__(self, function):
         self.function = function
@@ -124,6 +354,7 @@ class Hook:
         )
         self.original.__kwdefaults__ = function.__kwdefaults__
         self.action = None
+        self.span = None
         self.signed = False
 
     def parameter(self, name):
@@ -239,7 +470,7 @@ class Hook:
             return replaced, named, None
         return None, result, action
 
-    def run(self, args, kwargs):
+    def call(self, args, kwargs):
         args, kwargs, skipped = self.decide(args, kwargs)
         if skipped is None:
             return self.original(*args, **kwargs)
@@ -247,13 +478,49 @@ class Hook:
             raise RuntimeError(skipped.value)
         return kwargs
 
-    async def run_async(self, args, kwargs):
+    async def call_async(self, args, kwargs):
         args, kwargs, skipped = self.decide(args, kwargs)
         if skipped is None:
             return await self.original(*args, **kwargs)
         if skipped.mode == "error":
             raise RuntimeError(skipped.value)
         return kwargs
+
+    def start(self, args, kwargs):
+        """Returns the call to report, or None."""
+        cookie = self.span
+        if cookie is None or os.getpid() != PID or not spans_wanted():
+            return None
+        try:
+            return Call(cookie, self, args, kwargs)
+        except Exception:
+            return None
+
+    def run(self, args, kwargs):
+        call = self.start(args, kwargs)
+        if call is None:
+            return self.call(args, kwargs)
+        try:
+            result = self.call(args, kwargs)
+        except BaseException as error:
+            call.finish(error=error)
+            raise
+        call.finish(result)
+        return result
+
+    async def run_async(self, args, kwargs):
+        outside = getattr(thread_state, "call", None)
+        call = self.start(args, kwargs)
+        if call is None:
+            return await self.call_async(args, kwargs)
+        activate(outside)
+        try:
+            result = await Steps(self.call_async(args, kwargs), call)
+        except BaseException as error:
+            call.finish(error=error)
+            raise
+        call.finish(result)
+        return result
 
 
 def application_module(name, module):
@@ -353,6 +620,7 @@ class Agent:
     def __init__(self):
         self.session = None
         self.actions = {}
+        self.hooks = {}
         self.stopped = False
         self.server = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM | _socket.SOCK_CLOEXEC)
         self.server.bind("\0" + ENDPOINT)
@@ -365,7 +633,10 @@ class Agent:
 
     def reset(self):
         for cookie in list(self.actions):
-            self.detach(cookie)
+            self.detach_action(cookie)
+        for hook in list(self.hooks.values()):
+            hook.span = None
+            self.release(hook)
 
     def serve(self):
         while not self.stopped:
@@ -376,7 +647,7 @@ class Agent:
             # Expired actions do nothing. Dropping them restores the functions as well.
             for cookie, action in list(self.actions.items()):
                 if not action.active():
-                    self.detach(cookie)
+                    self.detach_action(cookie)
         self.server.close()
 
     def handle(self):
@@ -408,8 +679,8 @@ class Agent:
     @staticmethod
     def parse(reader):
         token, session, operation = reader.take(16), reader.take(16), reader.take(1)[0]
-        name = reader.string() if operation in (ACT, DESCRIBE) else None
-        cookie = reader.take(8) if operation in (ACT, DETACH_ACTION, RENEW_ACTION) else None
+        name = reader.string() if operation in (ATTACH, ACT, DESCRIBE) else None
+        cookie = reader.take(8) if operation in (ATTACH, DETACH, ACT, DETACH_ACTION, RENEW_ACTION) else None
         definition = Reader(reader.bytes()) if operation == ACT else None
         return token, session, operation, name, cookie, definition
 
@@ -423,13 +694,24 @@ class Agent:
             return b"\0"
         if session != self.session:
             raise ValueError("agent session was replaced")
+        global last_request
+        last_request = monotonic()
+        if operation == HEARTBEAT:
+            # Loading a module can add functions that a pattern matches.
+            return reply([str(len(sys.modules))])
+        if operation == ATTACH:
+            self.attach_span(name, cookie)
+            return b"\0"
+        if operation == DETACH:
+            self.detach_span(cookie)
+            return b"\0"
         if operation == LIST:
             return reply(sorted(discover()))
         if operation == ACT:
-            self.attach(name, cookie, definition)
+            self.attach_action(name, cookie, definition)
             return b"\0"
         if operation == DETACH_ACTION:
-            self.detach(cookie)
+            self.detach_action(cookie)
             return b"\0"
         if operation == RENEW_ACTION:
             action = self.actions.get(cookie)
@@ -448,26 +730,52 @@ class Agent:
             raise ValueError("no loaded Python function is named %s" % name)
         return function
 
-    def attach(self, name, cookie, definition):
+    def hook(self, name):
+        """Returns the hook of a function. Call release when it did not get an action or a span."""
         function = self.find(name)
-        if any(action.hook.function is function for action in self.actions.values()):
-            raise ValueError("the function already has an action")
-        hook = Hook(function)
-        action = Action(cookie, hook, definition)
-        hook.action = action
-        hook.install()
-        self.actions[cookie] = action
+        hook = self.hooks.get(id(function))
+        if hook is None:
+            hook = Hook(function)
+            hook.install()
+            self.hooks[id(function)] = hook
+        return hook
 
-    def detach(self, cookie):
+    def release(self, hook):
+        if hook.action is None and hook.span is None:
+            self.hooks.pop(id(hook.function), None)
+            hook.remove()
+
+    def attach_span(self, name, cookie):
+        if fcntl is None:
+            raise ValueError("spans need the fcntl module, which this Python lacks")
+        self.hook(name).span = cookie
+
+    def detach_span(self, cookie):
+        for hook in list(self.hooks.values()):
+            if hook.span == cookie:
+                hook.span = None
+                self.release(hook)
+
+    def attach_action(self, name, cookie, definition):
+        hook = self.hook(name)
+        try:
+            if hook.action is not None:
+                raise ValueError("the function already has an action")
+            hook.action = self.actions[cookie] = Action(cookie, hook, definition)
+        finally:
+            self.release(hook)
+
+    def detach_action(self, cookie):
         action = self.actions.pop(cookie, None)
         if action is not None:
             action.hook.action = None
-            action.hook.remove()
+            self.release(action.hook)
 
     def describe(self, name):
         """Lists the argument count, then name, type, kind and bits of each argument and of the result."""
         function = self.find(name)
-        code = next((a.hook.code for a in self.actions.values() if a.hook.function is function), function.__code__)
+        hook = self.hooks.get(id(function))
+        code = hook.code if hook else function.__code__
         parameters = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
         fields = [str(len(parameters))]
         for parameter in parameters + ("return",):

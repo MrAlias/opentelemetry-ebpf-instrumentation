@@ -112,7 +112,7 @@ func (a *application) check(target *Target, steps []step) {
 			original[expression] = a.eval(expression)
 		}
 		action := &config.DynamicActionSpec{Name: s.name, Function: s.function, When: s.when, Skip: s.skip, SetArgs: s.set, DryRun: s.dryRun}
-		attached, err := target.AttachLiveAction(a.pid, action, time.Now().Add(time.Minute))
+		attached, err := target.AttachLiveAction(a.pid, action, inOneMinute())
 		require.NoError(a.t, err, s.name)
 		for expression, want := range s.want {
 			require.Equal(a.t, want, a.eval(expression), "%s: %s", s.name, expression)
@@ -126,6 +126,28 @@ func (a *application) check(target *Target, steps []step) {
 		}
 	}
 }
+
+// checkIdle loads the agent while the main thread of the application waits for input.
+func checkIdle(a *application) {
+	names, err := a.target().ResolveLiveSymbols(a.pid, "*")
+	require.NoError(a.t, err)
+	require.NotEmpty(a.t, names)
+	require.Equal(a.t, "3", a.eval("1 + 2"), "the application must continue to wait for its input")
+}
+
+func TestIdlePython(t *testing.T) {
+	forEachInterpreter(t, []string{"python3"}, func(t *testing.T, python string) {
+		checkIdle(start(t, svc.InstrumentablePython, python, "testdata/app.py", "idle"))
+	})
+}
+
+func TestIdleRuby(t *testing.T) {
+	forEachInterpreter(t, []string{"ruby"}, func(t *testing.T, ruby string) {
+		checkIdle(start(t, svc.InstrumentableRuby, ruby, "testdata/app.rb", "idle"))
+	})
+}
+
+func inOneMinute() time.Time { return time.Now().Add(time.Minute) }
 
 func when(arg string, op config.DynamicActionOperator, value string) []config.DynamicActionCondition {
 	return []config.DynamicActionCondition{{Arg: arg, Op: op, Value: value}}
@@ -237,7 +259,7 @@ func TestRubyActions(t *testing.T) {
 			"Base#total", "Cart#total", "Cart#charge", "Cart#each_item", "Cart.create", "Cart#secret", "Object#top_level",
 		})
 		for _, name := range names {
-			require.Regexp(t, `^(Base|Cart|Object|BigDecimal|Gem)\b`, name, "not part of the application")
+			require.Regexp(t, `^(Base|Cart|Calls|Object|Recorder|Unprintable|BigDecimal|Gem)\b`, name, "not part of the application")
 		}
 
 		signature, err := target.ResolveLiveSignature(a.pid, "Cart#charge")
@@ -319,9 +341,9 @@ func checkSessions(a *application, target *Target, function, call string) {
 	require.Equal(t, original, a.eval(call), "the agent must stop an expired action")
 	require.NoError(t, expiring.Close())
 
-	attached, err := target.AttachLiveAction(a.pid, action, time.Now().Add(time.Minute))
+	attached, err := target.AttachLiveAction(a.pid, action, inOneMinute())
 	require.NoError(t, err)
-	_, err = target.AttachLiveAction(a.pid, action, time.Now().Add(time.Minute))
+	_, err = target.AttachLiveAction(a.pid, action, inOneMinute())
 	require.ErrorContains(t, err, "already has an action")
 	require.Equal(t, "7", a.eval(call))
 
@@ -331,7 +353,7 @@ func checkSessions(a *application, target *Target, function, call string) {
 	require.Equal(t, original, a.eval(call), "a new OBI must remove the actions of the previous one")
 	_ = attached.Close()
 
-	_, err = restarted.AttachLiveAction(a.pid, &config.DynamicActionSpec{Function: "missing", Skip: returns()}, time.Now().Add(time.Minute))
+	_, err = restarted.AttachLiveAction(a.pid, &config.DynamicActionSpec{Function: "missing", Skip: returns()}, inOneMinute())
 	require.ErrorContains(t, err, "missing")
 }
 
@@ -339,6 +361,6 @@ func TestAgentRequiresOption(t *testing.T) {
 	cfg := config.DefaultDynamicInstrumentationConfig()
 	cfg.AllowActions = true
 	target := NewRegistry(t.Context(), cfg).Target(app.PID(os.Getpid()), svc.InstrumentablePython, nil)
-	_, err := target.AttachLiveAction(app.PID(os.Getpid()), &config.DynamicActionSpec{Function: "f"}, time.Now().Add(time.Minute))
+	_, err := target.AttachLiveAction(app.PID(os.Getpid()), &config.DynamicActionSpec{Function: "f"}, inOneMinute())
 	require.ErrorContains(t, err, "interpreter_agents")
 }

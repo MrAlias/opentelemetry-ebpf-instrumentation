@@ -16,6 +16,7 @@
 #include <common/trace_key.h>
 #include <common/trace_parent.h>
 
+#include <generictracer/interpreter_dynamic.h>
 #include <generictracer/jvm.h>
 #include <generictracer/java_dynamic.h>
 #include <generictracer/k_tracer_defs.h>
@@ -43,6 +44,7 @@ enum {
     k_ioctl_java_dynamic_start = 8,
     k_ioctl_java_dynamic_end = 9,
     k_ioctl_java_dynamic_ready = 10,
+    k_ioctl_interpreter_dynamic = 11,
 };
 
 enum { k_ioctl_invalid_op = 0xff };
@@ -117,6 +119,9 @@ int BPF_KPROBE_GUARDED(obi_kprobe_sys_ioctl) {
         return 0;
     case k_ioctl_java_dynamic_end:
         java_dynamic_span_event(uarg, id, false);
+        return 0;
+    case k_ioctl_interpreter_dynamic:
+        interpreter_dynamic_event(uarg + 1, id);
         return 0;
     case k_ioctl_java_vt_mount: {
         // The agent reports, on every VirtualThread.mount(), the logical

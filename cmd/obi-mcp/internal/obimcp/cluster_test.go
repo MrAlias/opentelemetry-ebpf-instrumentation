@@ -199,16 +199,18 @@ func TestInstallWithTraceEndpointSkipsTempo(t *testing.T) {
 
 func TestInstallAllowsActionsOnlyWhenEnabled(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
-		cluster, _ := startCluster(t, KubernetesConfig{OBIImage: testImage, AllowActions: allowed}, nil)
+		cluster, _ := startCluster(t, KubernetesConfig{OBIImage: testImage, AllowActions: allowed, InterpreterAgents: allowed}, nil)
 		encoded, err := cluster.obiConfig([]string{"shop"})
 		require.NoError(t, err)
 		var parsed struct {
 			Dynamic struct {
-				AllowActions bool `yaml:"allow_actions"`
+				AllowActions      bool `yaml:"allow_actions"`
+				InterpreterAgents bool `yaml:"interpreter_agents"`
 			} `yaml:"dynamic_instrumentation"`
 		}
 		require.NoError(t, yaml.Unmarshal([]byte(encoded), &parsed))
 		require.Equal(t, allowed, parsed.Dynamic.AllowActions)
+		require.Equal(t, allowed, parsed.Dynamic.InterpreterAgents)
 	}
 }
 

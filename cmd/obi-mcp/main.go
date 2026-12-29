@@ -70,10 +70,14 @@ func parseFlags(arguments []string) (obimcp.Config, string, error) {
 	flags.StringVar(&cluster.ProfilerImage, "profiler-image", cluster.ProfilerImage, "OpenTelemetry eBPF profiler image that install_obi runs next to OBI to show CPU use; empty leaves it out")
 	flags.StringVar(&cluster.OBIImage, "obi-image", "", "OBI image to install; enables the install_obi and uninstall_obi tools")
 	flags.StringVar(&cluster.OTLPEndpoint, "otlp-endpoint", "", "OTLP gRPC endpoint for the traces of an installed OBI (default a temporary Tempo in the cluster)")
+	flags.BoolVar(&cluster.InterpreterAgents, "interpreter-agents", false, "let an installed OBI load an agent into Python and Ruby processes, which -allow-actions needs to change them")
 	if err := flags.Parse(arguments); err != nil {
 		return cfg, *webAddress, err
 	}
 
+	if cluster.InterpreterAgents && !cfg.AllowActions {
+		return cfg, *webAddress, errors.New("-interpreter-agents needs -allow-actions")
+	}
 	if *useKubernetes {
 		if *obiURLs != "" {
 			return cfg, *webAddress, errors.New("-kubernetes and -obi-url cannot be combined")

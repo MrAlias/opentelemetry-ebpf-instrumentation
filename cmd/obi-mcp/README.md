@@ -43,8 +43,12 @@ that up with `describe_function`.
 3. `remove_instrumentation` restores the original behavior from the next call on.
 
 OBI also needs `dynamic_instrumentation.allow_actions: true`. `install_obi` sets it when
-this flag is set. Live actions on Go services need Linux 6.18 or newer on the node that
+this flag is set. Live actions on Go, C, C++, and Rust services need Linux 6.18 or newer on the node that
 runs the service. A preview says when it cannot go live.
+
+Python and Ruby functions support actions but not spans. OBI has to load an agent into
+those processes, which needs `dynamic_instrumentation.interpreter_agents: true`. Pass
+`-interpreter-agents` to have `install_obi` set it.
 
 The server tells the agent to get your approval before `apply_action`, unless you have
 told it to act on its own. That is guidance, not enforcement: to require approval, do
@@ -75,6 +79,7 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" -kubernetes \
 | `-obi-selector` | `app.kubernetes.io/name=obi` | Labels of the OBI pods. |
 | `-obi-image` | none | OBI image. Offers the install and uninstall tools. |
 | `-profiler-image` | a pinned release | [eBPF profiler](../../devdocs/dynamic-instrumentation.md#cpu-profiles) to run next to OBI. Empty leaves it out. |
+| `-interpreter-agents` | `false` | Let an installed OBI load an agent into Python and Ruby processes. Needs `-allow-actions`. |
 | `-otlp-endpoint` | none | OTLP gRPC endpoint for traces, instead of a temporary Tempo. |
 
 `install_obi` takes the namespaces to observe and creates a namespace with:

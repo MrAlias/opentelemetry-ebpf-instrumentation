@@ -101,7 +101,7 @@ func (s *service) addInstrumentationTools(server *mcp.Server) {
 	}, s.listServices)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "find_functions",
-		Description: "Search the functions of a running service that can be instrumented. Does not attach anything.",
+		Description: "Search the functions of a running service that can be instrumented. Does not attach anything, except that OBI loads a small agent into a Python or Ruby process to list its functions, when it is allowed to. C++ and Rust names are mangled, so search for a part of the name.",
 		Annotations: readOnly("Find functions"),
 	}, s.findFunctions)
 	mcp.AddTool(server, &mcp.Tool{
@@ -376,8 +376,12 @@ func validateRule(name string, ttlMinutes int) error {
 // checkFunctionsExist also keeps globs out, which could attach far more probes than intended.
 func checkFunctionsExist(results []obiResult[[]processSymbols], functions []string) error {
 	known := map[string]bool{}
+	var unreadable error
 	for _, result := range results {
 		for i := range result.value {
+			if process := &result.value[i]; process.Error != "" {
+				unreadable = errors.Join(unreadable, fmt.Errorf("PID %d: %s", process.PID, process.Error))
+			}
 			for _, symbol := range result.value[i].Symbols {
 				known[symbol] = true
 			}
@@ -385,7 +389,7 @@ func checkFunctionsExist(results []obiResult[[]processSymbols], functions []stri
 	}
 	unknown := slices.DeleteFunc(slices.Clone(functions), func(function string) bool { return known[function] })
 	if len(unknown) != 0 {
-		return fmt.Errorf("the selected processes have no functions named %q; use exact names from find_functions", unknown)
+		return errors.Join(fmt.Errorf("the selected processes have no functions named %q; use exact names from find_functions", unknown), unreadable)
 	}
 	return nil
 }
@@ -400,7 +404,26 @@ func applyExpiringRule(ctx context.Context, client *obiClient, id string, rule r
 	if state.ExpiresAt == "" {
 		return state, errors.Join(errors.New("this OBI version does not support expiring rules"), deleteDetached(ctx, client, id))
 	}
+	if err := probesFailure(state.Probes); err != nil {
+		return state, errors.Join(err, deleteDetached(ctx, client, id))
+	}
 	return state, nil
+}
+
+// probesFailure returns the reasons when no probe can attach.
+func probesFailure(probes []Probe) error {
+	var joined error
+	for _, probe := range probes {
+		if probe.Status != "error" {
+			return nil
+		}
+		reason := probe.Error
+		if probe.Language == "python" || probe.Language == "ruby" {
+			reason += " (Python and Ruby functions support actions but not spans)"
+		}
+		joined = errors.Join(joined, fmt.Errorf("PID %d: %s: %s", probe.PID, probe.Function, reason))
+	}
+	return joined
 }
 
 func deleteDetached(ctx context.Context, client *obiClient, id string) error {

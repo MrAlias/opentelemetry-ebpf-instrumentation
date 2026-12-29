@@ -30,6 +30,11 @@ var (
 	}
 )
 
+// nativeRuntimePrefixes are the mangled C++ and Rust standard libraries.
+var nativeRuntimePrefixes = []string{
+	"_ZNSt", "_ZNKSt", "_ZSt", "_ZN9__gnu_cxx", "_ZN3std", "_ZN4core", "_ZN5alloc",
+}
+
 // functionScope infers who owns a function, because OBI reports bare symbol names.
 func functionScope(language, symbol string) string {
 	switch language {
@@ -39,6 +44,8 @@ func functionScope(language, symbol string) string {
 		return prefixScope(symbol, javaRuntimePrefixes, javaDependencyPrefixes)
 	case "nodejs":
 		return nodeScope(symbol)
+	case "cpp", "rust":
+		return prefixScope(symbol, nativeRuntimePrefixes, nil)
 	default:
 		return scopeApplication
 	}

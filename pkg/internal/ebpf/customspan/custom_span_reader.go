@@ -156,6 +156,7 @@ type customSpanPending struct {
 	StartTimeNs   uint64
 	Attrs         map[string]string
 	HasTraceCtx   bool
+	InRequest     bool
 	TraceID       trace.TraceID
 	SpanID        trace.SpanID
 	GlobalPid     uint32
@@ -198,6 +199,9 @@ func (p *CustomSpanPairer) putStart(key customSpanPairKey, pending customSpanPen
 			stack = stack[:len(stack)-1]
 		}
 	}
+	if len(stack) > 0 && stack[len(stack)-1].InRequest {
+		pending.InRequest = true
+	}
 	if parent, ok := p.parentContextLocked(key, stack); ok && !pending.KernelContext {
 		pending.inherit(parent)
 	}
@@ -217,6 +221,9 @@ func (p *CustomSpanPairer) joinRequest(key customSpanPairKey, request trace.Trac
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	stack := p.pending[key]
+	for i := range stack {
+		stack[i].InRequest = true
+	}
 	if len(stack) == 0 || stack[0].HasTraceCtx {
 		return
 	}
@@ -386,6 +393,7 @@ func (b *CustomSpanBuilder) newPending(def *CustomSpanDef, ev *CustomSpanRawEven
 		StartTimeNs:   ev.Timestamp,
 		Attrs:         extractAttrs(def, ev),
 		HasTraceCtx:   ev.HasTraceCtx != 0,
+		InRequest:     ev.InServerRequest != 0,
 		TraceID:       trace.TraceID(ev.TraceID),
 		SpanID:        trace.SpanID(ev.SpanID),
 		ContextSpanID: trace.SpanID(ev.SpanID),
@@ -453,8 +461,9 @@ func composeSpan(def *CustomSpanDef, pending *customSpanPending, ev *CustomSpanR
 			Namespace: pending.PidNsID,
 		},
 		CustomSpan: &request.CustomSpan{
-			Name:  def.Name,
-			Attrs: attrs,
+			Name:           def.Name,
+			Attrs:          attrs,
+			OutsideRequest: ev.PairKind == obiebpf.ObiUSDTPairTid() && !pending.InRequest,
 		},
 	}
 	if pending.HasTraceCtx {

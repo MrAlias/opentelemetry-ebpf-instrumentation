@@ -319,6 +319,41 @@ func TestConnectionFunctionJoinsRequestReadLater(t *testing.T) {
 	})
 }
 
+func TestCallsOfThreadWithoutRequestAreOutsideRequest(t *testing.T) {
+	const loop, step = 1, 2
+	reg := NewCustomSpanRegistry()
+	for _, cookie := range []uint64{loop, step} {
+		reg.Register(NewCustomSpanDef(&config.CustomSpanSpec{Name: "f", On: config.CustomSpanTarget{FunctionSpan: "f"}}, cookie))
+	}
+	builder := NewCustomSpanBuilder(reg, NewCustomSpanPairer(time.Minute))
+	build := func(cookie uint64, kind obiebpf.CustomSpanEventKind, ts uint64, inRequest bool) request.Span {
+		event := makeRawEvent(cookie, kind, 0, ts)
+		event.PairKind = obiebpf.ObiUSDTPairTid()
+		event.GlobalTid = 10
+		// A context without a request is left over from one that never finished.
+		event.HasTraceCtx, event.TraceID, event.SpanID = 1, [16]byte{1}, [8]byte{2}
+		if inRequest {
+			event.InServerRequest = 1
+		}
+		span, _, err := builder.Build(&event)
+		require.NoError(t, err)
+		return span
+	}
+	const start, end = obiebpf.CustomSpanKindStart, obiebpf.CustomSpanKindEnd
+
+	build(loop, start, 100, false)
+	build(step, start, 110, false)
+	require.True(t, build(step, end, 120, false).CustomSpan.OutsideRequest)
+	require.True(t, build(loop, end, 130, false).CustomSpan.OutsideRequest)
+
+	build(loop, start, 200, false)
+	build(step, start, 210, true)
+	require.False(t, build(step, end, 220, false).CustomSpan.OutsideRequest)
+	build(step, start, 230, false)
+	require.False(t, build(step, end, 240, false).CustomSpan.OutsideRequest)
+	require.False(t, build(loop, end, 250, false).CustomSpan.OutsideRequest)
+}
+
 func TestDynamicSpansNestRecursivelyAcrossThreadChanges(t *testing.T) {
 	reg := NewCustomSpanRegistry()
 	pairer := NewCustomSpanPairer(time.Minute)

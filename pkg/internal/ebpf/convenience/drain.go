@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/cilium/ebpf"
+
+	"go.opentelemetry.io/obi/pkg/appolly/app"
 )
 
 // BatchLookupAndDelete empties a full map in a handful of syscalls, where
@@ -40,6 +42,24 @@ func DrainTraceContextMap[V any](log *slog.Logger, m *ebpf.Map) {
 	}
 
 	drainOnce.Do(func() { drainTraceContextMap[V](log, m) })
+}
+
+// RemoveProcessContext removes the entries of the threads of one process. Call it before tracing
+// the process: a killed process leaves the context of its unfinished requests behind, and a new
+// process can get the same ID. Its calls would then look like a part of a request that is long gone.
+func RemoveProcessContext[V any](log *slog.Logger, m *ebpf.Map, pid app.PID) {
+	if m == nil {
+		return
+	}
+
+	removed, err := removeEntries[V](m, func(pidTGID uint64) bool { return pidTGID>>32 == uint64(pid) })
+	if err != nil {
+		log.Warn("could not remove stale trace context of a process", "pid", pid, "error", err)
+	}
+
+	if removed > 0 {
+		log.Debug("removed stale trace context of a process", "pid", pid, "removed_entries", removed)
+	}
 }
 
 func drainTraceContextMap[V any](log *slog.Logger, m *ebpf.Map) {
@@ -95,11 +115,15 @@ func batchDrain[V any](m *ebpf.Map) (int, error) {
 	}
 }
 
-// iterateDrain collects the keys before deleting any of them: cilium/ebpf
+func iterateDrain[V any](m *ebpf.Map) (int, error) {
+	return removeEntries[V](m, func(uint64) bool { return true })
+}
+
+// removeEntries collects the keys before deleting any of them: cilium/ebpf
 // documents iterating a hash map while deleting from it as unsafe -- the walk
 // can repeat a key or abort -- and this is the only path on kernels without
 // batch map operations, which includes the supported 4.18 RHEL derivatives.
-func iterateDrain[V any](m *ebpf.Map) (int, error) {
+func removeEntries[V any](m *ebpf.Map, selected func(key uint64) bool) (int, error) {
 	var (
 		key   uint64
 		value V
@@ -109,7 +133,9 @@ func iterateDrain[V any](m *ebpf.Map) (int, error) {
 
 	it := m.Iterate()
 	for it.Next(&key, &value) {
-		keys = append(keys, key)
+		if selected(key) {
+			keys = append(keys, key)
+		}
 	}
 	if err := it.Err(); err != nil {
 		return 0, err

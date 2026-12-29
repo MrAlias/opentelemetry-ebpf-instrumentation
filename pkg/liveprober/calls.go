@@ -21,6 +21,8 @@ import (
 const (
 	maxRecentCalls  = 100
 	maxSlowestCalls = 20
+	// maxClockError is how far the wall clock can move before the times of calls follow it.
+	maxClockError = 100 * time.Millisecond
 )
 
 // Call is one completed call of a function that has a dynamic span.
@@ -29,7 +31,7 @@ type Call struct {
 	EndedAt    time.Time `json:"ended_at"`
 	DurationNS int64     `json:"duration_ns"`
 	TraceID    string    `json:"trace_id,omitempty"`
-	// Root tells that the call started its own trace, because OBI knew no request or other call around it.
+	// Root tells that the call belongs to no request, or started its own trace because OBI knew nothing around it.
 	Root bool `json:"root,omitempty"`
 	// CPUNS is the time on the CPU while the call's own span was the current one. It is
 	// known only while a profiler sends its samples, and for calls that they cover.
@@ -56,6 +58,8 @@ type FunctionCalls struct {
 type callLog struct {
 	mu     sync.Mutex
 	probes map[uint64]*probeCalls
+	// booted is the wall time at which the monotonic clock of the spans was zero.
+	booted time.Time
 }
 
 type probeCalls struct {
@@ -68,6 +72,18 @@ type probeCalls struct {
 }
 
 func newCallLog() *callLog { return &callLog{probes: map[uint64]*probeCalls{}} }
+
+// wallTime converts a monotonic time. Converting each one on its own, as measured does, moves it by
+// the time between reading both clocks, so that nested calls would no longer end inside each other.
+func (l *callLog) wallTime(monotonicNS int64, measured time.Time) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	sinceBoot := time.Duration(monotonicNS)
+	if measured.Sub(l.booted.Add(sinceBoot)).Abs() > maxClockError {
+		l.booted = measured.Add(-sinceBoot)
+	}
+	return l.booted.Add(sinceBoot)
+}
 
 func (l *callLog) open(cookie uint64, now time.Time) {
 	l.mu.Lock()
@@ -137,12 +153,13 @@ func (l *callLog) fill(cookie uint64, result *FunctionCalls) {
 // ObserveCall records a completed call of the probe that the cookie identifies.
 func (m *Manager) ObserveCall(cookie uint64, span *request.Span) {
 	timings := span.Timings()
-	call := Call{EndedAt: timings.End, DurationNS: timings.End.Sub(timings.Start).Nanoseconds(), spanID: span.SpanID}
+	call := Call{EndedAt: m.calls.wallTime(span.End, timings.End), DurationNS: span.End - span.Start, spanID: span.SpanID}
 	if span.TraceID.IsValid() {
 		call.TraceID = span.TraceID.String()
 		call.Root = !span.ParentSpanID.IsValid()
 	}
 	if span.CustomSpan != nil {
+		call.Root = call.Root || span.CustomSpan.OutsideRequest
 		// The exporters own the original map.
 		call.Values = maps.Clone(span.CustomSpan.Attrs)
 		maps.DeleteFunc(call.Values, func(name, _ string) bool { return strings.HasPrefix(name, "probe.") })

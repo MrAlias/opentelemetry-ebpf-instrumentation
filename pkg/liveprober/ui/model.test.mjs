@@ -183,6 +183,18 @@ test("work outside a request counts only when there are no requests", () => {
   const accept = { calls: [{ function: "accept", root: true }, { function: "poll" }] };
   assert.deepEqual(timing.servedRequests([request, accept]), [request]);
   assert.deepEqual(timing.servedRequests([accept]), [accept]);
+  assert.deepEqual(timing.servedRequests([request, { calls: [...accept.calls].reverse() }]), [request]);
+});
+
+test("a function without a name shows its main caller", () => {
+  const recording = timing.createRecording();
+  timing.recordCalls(recording, "1", [
+    timedProbe("shop+0x10", [timedCall(0, "0.6", 100), timedCall(1, "1.6", 100, "b")]),
+    timedProbe("shop+0x20", [timedCall(0, "0.59", 80), timedCall(1, "1.59", 80, "b"), timedCall(2, "2.5", 80, "c")]),
+  ]);
+  const calls = Map.groupBy(timing.toRequests(recording).flatMap((request) => request.calls), (call) => call.function);
+  assert.equal(timing.mainCaller(calls.get("shop+0x20")), "shop+0x10");
+  assert.equal(timing.mainCaller(calls.get("shop+0x10")), "");
 });
 
 test("functions that only wait are timed too, and show what they wait in", () => {

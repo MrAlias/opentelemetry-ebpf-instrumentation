@@ -34,6 +34,7 @@ function measure(calls) {
   const open = [];
   for (const call of calls) {
     while (open.length && open.at(-1).end < call.end) open.pop();
+    call.caller = open.at(-1)?.function || "";
     if (open.length) children.get(open.at(-1)).push(call);
     open.push(call);
   }
@@ -109,7 +110,7 @@ export function hasGaps(recording, excluded) {
  * which OBI sees no requests, such as a queue worker, keeps all of its work.
  */
 export function servedRequests(requests) {
-  const served = requests.filter(({ calls }) => !calls[0].root);
+  const served = requests.filter(({ calls }) => !calls.some(({ root }) => root));
   return served.length ? served : requests;
 }
 
@@ -128,6 +129,12 @@ export function rankFunctions(requests) {
     ...item, share: total ? item.own / total : 0,
     ownPerRequest: item.own / requests.length, callsPerRequest: item.calls / requests.length,
   }));
+}
+
+/** The timed function that made most of these calls of one function, or "". */
+export function mainCaller(calls) {
+  const callers = [...Map.groupBy(calls, ({ caller }) => caller)].sort((a, b) => b[1].length - a[1].length);
+  return callers[0]?.[0] || "";
 }
 
 /** The slowest tenth of the requests. */

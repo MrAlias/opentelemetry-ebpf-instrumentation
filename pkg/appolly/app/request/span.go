@@ -1082,6 +1082,9 @@ func (j *JSONRPC) QualifiedMethod() string {
 type CustomSpan struct {
 	Name  string            `json:"name"`
 	Attrs map[string]string `json:"attrs,omitempty"`
+	// OutsideRequest tells that the call's thread handled no server request, even when the
+	// span has a parent. It is known only for calls that are tracked by thread.
+	OutsideRequest bool `json:"-"`
 }
 
 // Generic embedding provider types (Voyage AI, Cohere, Jina AI)

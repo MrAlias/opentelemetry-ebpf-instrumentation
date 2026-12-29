@@ -145,3 +145,18 @@ func TestDrainTraceContextMapWithoutMap(t *testing.T) {
 		DrainTraceContextMap[drainValue](discardLogger(), nil)
 	})
 }
+
+func TestRemoveProcessContextKeepsOtherProcesses(t *testing.T) {
+	const pid, other = 7, 8
+
+	m := newDrainTestMap(t, 64)
+	for _, key := range []uint64{pid<<32 | pid, pid<<32 | 9, other<<32 | pid} {
+		require.NoError(t, m.Put(key, drainValue{}))
+	}
+
+	RemoveProcessContext[drainValue](discardLogger(), m, pid)
+	require.Equal(t, 1, countEntries(t, m))
+
+	var value drainValue
+	require.NoError(t, m.Lookup(uint64(other<<32|pid), &value))
+}

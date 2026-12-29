@@ -449,7 +449,9 @@ With the [OpenTelemetry eBPF profiler](https://github.com/open-telemetry/opentel
 on the same node, the page also shows which functions use the CPU, and whether a slow Go
 function computes or waits. The profiler sees every function without a span, so in a service
 with more than 100 functions it also chooses which ones to time. This makes it possible to find
-slow functions in a [stripped executable](#api), where names cannot guide the choice.
+slow functions in a [stripped executable](#api), where names cannot guide the choice. There, the
+page also shows the caller of each slow function, because a library function such as `sleep`
+looks like the service's own.
 
 With the `offcpu` probe, the profiler also samples threads that wait. OBI then times functions that
 are slow without using the CPU, and the page shows what a function waits in, such as `recv`. This

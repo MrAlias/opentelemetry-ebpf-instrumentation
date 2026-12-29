@@ -53,6 +53,16 @@ func TestCallLogKeepsNewestAndSlowest(t *testing.T) {
 	}
 }
 
+func TestCallTimesKeepTheirDistance(t *testing.T) {
+	log := newCallLog()
+	wall := time.Unix(1000, 0)
+	first := log.wallTime(500, wall)
+	require.Equal(t, wall, first)
+	// The second conversion read the clocks further apart.
+	require.Equal(t, first.Add(10), log.wallTime(510, wall.Add(time.Millisecond)))
+	require.Equal(t, wall.Add(time.Hour), log.wallTime(520, wall.Add(time.Hour)))
+}
+
 func TestCallsOverHTTP(t *testing.T) {
 	m, _ := dynamicManager(t)
 	_, err := m.ApplyRule("rule", ruleFor(t, "main.one"))

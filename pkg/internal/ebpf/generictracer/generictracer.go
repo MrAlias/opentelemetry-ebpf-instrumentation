@@ -188,6 +188,7 @@ func (p *Tracer) AllowPID(pid app.PID, ns uint32, fi *exec.FileInfo) {
 	if p.pythonRuntime != nil {
 		p.pythonRuntime.allow(pid, ns, fi, serviceSource)
 	}
+	p.removeStaleContext(pid)
 
 	if err := p.rebuildValidPids(); err != nil {
 		p.log.Error("rebuilding the BPF PID filter", "error", err)
@@ -694,6 +695,13 @@ func (p *Tracer) Iters() []*ebpfcommon.Iter {
 	return p.iters
 }
 
+// removeStaleContext does nothing before the BPF objects are loaded. Run then covers the process.
+func (p *Tracer) removeStaleContext(pid app.PID) {
+	if p.traceCtxMapEnabled {
+		ebpfconvenience.RemoveProcessContext[BpfObiCtxInfoT](p.log, p.bpfObjects.TracesCtxV1, pid)
+	}
+}
+
 func (p *Tracer) runItersForPids() {
 	for _, pids := range p.pidsFilter.CurrentPIDs(ebpfcommon.PIDTypeKProbes) {
 		for pid := range pids {
@@ -801,6 +809,12 @@ func (p *Tracer) Run(
 
 	if p.customSpan != nil && ebpfEventContext != nil {
 		ebpfEventContext.SetCustomSpanHandler(p.customSpan.HandleRecord)
+	}
+
+	for _, pids := range p.pidsFilter.CurrentPIDs(ebpfcommon.PIDTypeKProbes) {
+		for pid := range pids {
+			p.removeStaleContext(pid)
+		}
 	}
 
 	// At this point we now have loaded the bpf objects, which means we should insert any

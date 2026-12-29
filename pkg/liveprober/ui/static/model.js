@@ -134,7 +134,7 @@ function splitNativeName(name) {
 }
 
 /** Functions of stripped executables have an address in the file instead of a name. */
-const isAddress = (symbol) => /\+0x[0-9a-f]+$/.test(symbol);
+export const isAddress = (symbol) => /\+0x[0-9a-f]+$/.test(symbol);
 
 export function splitSymbol(symbol, language) {
   if (isAddress(symbol)) return { group: "", name: symbol };

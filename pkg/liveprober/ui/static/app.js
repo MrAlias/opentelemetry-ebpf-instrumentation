@@ -694,6 +694,12 @@ function waitNote(symbol) {
   return name ? el("div", { class: "muted" }, "waits in ", el("code", {}, name)) : null;
 }
 
+/** Without names, a library function such as sleep looks like the service's own, and its caller tells where to look. */
+function callerNote(symbol, calls) {
+  const caller = model.isAddress(symbol) && timing.mainCaller(calls);
+  return caller ? el("div", { class: "muted" }, "called by ", el("code", {}, caller)) : null;
+}
+
 function drawCPU() {
   const service = selectedService();
   byId("cpu").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length;
@@ -747,7 +753,7 @@ function ranking(run, service) {
           el("td", {}, el("code", { title: model.fullName(item.function) }, name)),
           el("td", {}, el("div", { class: "share" },
             el("progress", { max: 1, value: item.share, "aria-label": `${Math.round(item.share * 100)}% of the time` }),
-            el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest)))), spentHow(calls.get(item.function)), waitNote(item.function)),
+            el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest)))), spentHow(calls.get(item.function)), waitNote(item.function), callerNote(item.function, calls.get(item.function))),
           el("td", { class: "count" }, Number(item.callsPerRequest.toPrecision(2)).toLocaleString()),
           el("td", {}, clue && [`${model.formatDuration(clue.typical)} when ${argument} is `, el("code", {}, clue.value === "" ? "empty" : clue.value), `, otherwise ${model.formatDuration(clue.otherwise)}`]),
           el("td", {}, el("button", {

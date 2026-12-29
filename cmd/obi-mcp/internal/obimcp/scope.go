@@ -4,7 +4,9 @@
 package obimcp // import "go.opentelemetry.io/obi/cmd/obi-mcp/internal/obimcp"
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -41,6 +43,18 @@ var nativeRuntimePrefixes = []string{
 	"_ZNSt", "_ZNKSt", "_ZSt", "_ZN9__gnu_cxx", "_ZN3std", "_ZN4core", "_ZN5alloc",
 }
 
+// rustRuntimeCrates are the Rust standard library and the crates that are linked into it.
+var rustRuntimeCrates = []string{
+	"__rustc", "addr2line", "adler2", "alloc", "cfg_if", "compiler_builtins", "core", "gimli", "hashbrown", "memchr", "miniz_oxide",
+	"object", "panic_abort", "panic_unwind", "proc_macro", "rustc_demangle", "std", "std_detect", "unwind",
+}
+
+// rustCratePattern finds the first crate of a v0 mangled name, which is the one that defines
+// the function or the type of a method. It skips the tags for namespaces, generics, impls and
+// types that come first. See https://doc.rust-lang.org/rustc/symbol-mangling/v0.html.
+var rustCratePattern = regexp.MustCompile(
+	`^_R(?:N[A-Za-z]|[MX](?:s[0-9A-Za-z]*_)?|L[0-9A-Za-z]*_|[IYRQSAPOTa-z])*C(?:s[0-9A-Za-z]*_)?([0-9]+)_?(\w+)`)
+
 // functionScope infers who owns a function, because OBI reports bare symbol names.
 func functionScope(language, symbol string) string {
 	switch language {
@@ -52,8 +66,10 @@ func functionScope(language, symbol string) string {
 		return prefixScope(symbol, dotnetRuntimePrefixes, dotnetDependencyPrefixes)
 	case "nodejs":
 		return nodeScope(symbol)
-	case "cpp", "rust":
+	case "cpp":
 		return prefixScope(symbol, nativeRuntimePrefixes, nil)
+	case "rust":
+		return rustScope(symbol)
 	default:
 		return scopeApplication
 	}
@@ -79,6 +95,18 @@ func nodeScope(symbol string) string {
 	default:
 		return scopeApplication
 	}
+}
+
+func rustScope(symbol string) string {
+	match := rustCratePattern.FindStringSubmatch(symbol)
+	if match == nil {
+		return prefixScope(symbol, nativeRuntimePrefixes, nil)
+	}
+	length, err := strconv.Atoi(match[1])
+	if err == nil && length <= len(match[2]) && slices.Contains(rustRuntimeCrates, match[2][:length]) {
+		return scopeRuntime
+	}
+	return scopeApplication
 }
 
 func prefixScope(symbol string, runtime, dependency []string) string {

@@ -32,7 +32,8 @@ struct custom_span_event {
     u8 has_trace_ctx;
     u8 pair_kind; // mirrors spec.pair_kind so userspace picks the right pair key
     u8 trace_flags;
-    u8 _pad0a[2];
+    u8 in_server_request; // trace_ctx is the server request that the thread handles
+    u8 _pad0a[1];
     u64 cookie;
     u64 timestamp;
     u32 global_pid;

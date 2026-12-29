@@ -330,6 +330,7 @@ custom_span_emit(struct pt_regs *ctx, u8 kind, custom_span_context_fn context) {
     e->arg_cnt = 0;
     e->has_trace_ctx = 0;
     e->trace_flags = 0;
+    e->in_server_request = 0;
     bpf_memset(e->span_id, 0, sizeof(e->span_id));
     e->pair_kind = spec->pair_kind;
     e->cookie = spec->cookie;

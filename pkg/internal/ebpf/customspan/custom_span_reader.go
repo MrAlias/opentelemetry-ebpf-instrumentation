@@ -208,6 +208,29 @@ func (p *CustomSpanPairer) putStart(key customSpanPairKey, pending customSpanPen
 	p.mu.Unlock()
 }
 
+// joinRequest moves the calls that a thread began before its request was read, such as a function
+// that handles the whole connection, from the trace of their own into the trace of the request.
+func (p *CustomSpanPairer) joinRequest(key customSpanPairKey, request trace.TraceID, server trace.SpanID) {
+	if key.Kind != 0 {
+		key.Cookie = 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	stack := p.pending[key]
+	if len(stack) == 0 || stack[0].HasTraceCtx {
+		return
+	}
+	stack[0].HasTraceCtx = true
+	stack[0].SpanID = server
+	own := stack[0].TraceID
+	for i := range stack {
+		if stack[i].TraceID == own {
+			stack[i].TraceID = request
+			stack[i].ContextSpanID = server
+		}
+	}
+}
+
 func (p *CustomSpanPairer) takeStart(key customSpanPairKey, id trace.SpanID) (customSpanPending, bool) {
 	p.mu.Lock()
 	cookie := key.Cookie
@@ -312,6 +335,10 @@ func (b *CustomSpanBuilder) Build(ev *CustomSpanRawEvent) (request.Span, bool, e
 	def, ok := b.reg.Lookup(ev.Cookie)
 	if !ok {
 		return request.Span{}, false, nil
+	}
+
+	if ev.InServerRequest != 0 {
+		b.pairer.joinRequest(makePairKey(def, ev), trace.TraceID(ev.TraceID), trace.SpanID(ev.SpanID))
 	}
 
 	switch ev.Kind {

@@ -29,24 +29,26 @@ type CustomSpanRawEvent struct {
 	HasTraceCtx uint8
 	PairKind    uint8
 	TraceFlags  uint8
-	_           [2]byte
-	Cookie      uint64
-	Timestamp   uint64
-	GlobalPid   uint32
-	GlobalTid   uint32
-	NsPid       uint32
-	NsTid       uint32
-	PidNsID     uint32
-	StackOffset uint32
-	GPtr        uint64
-	TraceID     [16]byte
-	SpanID      [8]byte
-	ID          [8]byte
-	ArgKind     [customSpanMaxArgs]uint8
-	ArgStrLen   [customSpanMaxArgs]uint16
-	_           uint32
-	ArgInt      [customSpanMaxArgs]uint64
-	ArgStr      [customSpanMaxArgs][customSpanStrLen]byte
+	// InServerRequest tells that TraceID and SpanID are those of the server request that the thread handles.
+	InServerRequest uint8
+	_               [1]byte
+	Cookie          uint64
+	Timestamp       uint64
+	GlobalPid       uint32
+	GlobalTid       uint32
+	NsPid           uint32
+	NsTid           uint32
+	PidNsID         uint32
+	StackOffset     uint32
+	GPtr            uint64
+	TraceID         [16]byte
+	SpanID          [8]byte
+	ID              [8]byte
+	ArgKind         [customSpanMaxArgs]uint8
+	ArgStrLen       [customSpanMaxArgs]uint16
+	_               uint32
+	ArgInt          [customSpanMaxArgs]uint64
+	ArgStr          [customSpanMaxArgs][customSpanStrLen]byte
 }
 
 var ErrCustomSpanShortRecord = errors.New("custom_span: ringbuf record too short")

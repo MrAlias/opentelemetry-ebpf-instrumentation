@@ -67,7 +67,7 @@ func describeSymbols(ef *elf.File, locations map[string]functionLocation, symbol
 	crates := applicationCrates(details.Names)
 	for _, symbol := range symbols {
 		source := sources.of(locations[symbol].address)
-		library := source == sourceLibrary
+		library := source == sourceLibrary || splitPartPattern.MatchString(symbol)
 		if source == sourceUnknown {
 			// Toolchains link their own objects without debug information.
 			library = libraryByName(symbol, details.Names[symbol], crates, sources.hasApplication)
@@ -153,7 +153,7 @@ func readFunctionSources(ef *elf.File) *functionSources {
 		case dwarf.TagCompileUnit:
 			files = readFileSources(data, entry)
 		case dwarf.TagSubprogram:
-			sources.add(entry, files)
+			sources.add(data, entry, files)
 		}
 	}
 	for address := range sources.starts {
@@ -165,7 +165,7 @@ func readFunctionSources(ef *elf.File) *functionSources {
 	return sources
 }
 
-func (s *functionSources) add(entry *dwarf.Entry, files []functionSource) {
+func (s *functionSources) add(data *dwarf.Data, entry *dwarf.Entry, files []functionSource) {
 	subprogram := nativeSubprogram{}
 	if file, ok := entry.Val(dwarf.AttrDeclFile).(int64); ok && file >= 0 && int(file) < len(files) {
 		subprogram.source = files[file]
@@ -176,8 +176,15 @@ func (s *functionSources) add(entry *dwarf.Entry, files []functionSource) {
 		subprogram.origin = declaration
 	}
 	s.subprograms[entry.Offset] = subprogram
-	if start, ok := entry.Val(dwarf.AttrLowpc).(uint64); ok && start != 0 {
-		s.starts[start] = entry.Offset
+	// A function that the compiler splits has several ranges and no single start.
+	ranges, err := data.Ranges(entry)
+	if err != nil {
+		return
+	}
+	for _, addresses := range ranges {
+		if addresses[0] != 0 {
+			s.starts[addresses[0]] = entry.Offset
+		}
 	}
 }
 
@@ -210,6 +217,8 @@ var (
 	rustCratePattern = regexp.MustCompile(`^[<&*\[(]*(?:(?:mut|const|dyn) )*(\w+)::`)
 	// cppRuntimePattern skips the result type, which the names of templates include.
 	cppRuntimePattern = regexp.MustCompile(`^(?:.* )?(?:std|__gnu_cxx|__cxxabiv1)::|^operator (?:new|delete)`)
+	// splitPartPattern matches the rarely used part of a function, which is not called on its own.
+	splitPartPattern = regexp.MustCompile(`\.cold(?:\.\d+)?$`)
 	// toolchainPattern matches functions that compilers and linkers add to every executable.
 	toolchainPattern = regexp.MustCompile(`^(?:__.*|_init|_fini|_dl_relocate_static_pie|frame_dummy|(?:de)?register_tm_clones)$`)
 )

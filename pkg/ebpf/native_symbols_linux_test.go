@@ -8,6 +8,7 @@ package ebpf
 import (
 	"debug/elf"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,38 @@ func TestDescribeSymbolsWithoutDebugInfo(t *testing.T) {
 	for _, symbol := range details.Own {
 		require.Equal(t, "fixture", rustCrate(details.Names[symbol]))
 	}
+}
+
+func TestDescribeSymbolsFindsSplitFunctions(t *testing.T) {
+	if _, err := exec.LookPath("gcc"); err != nil {
+		t.Skip(err)
+	}
+	const source = `
+#include <stdio.h>
+#include <stdlib.h>
+__attribute__((noinline)) int quote(int units) {
+	if (__builtin_expect(units < 0, 0)) {
+		perror("units");
+		puts("invalid");
+		return EXIT_FAILURE;
+	}
+	return puts("quote") * units;
+}
+int main(int argc, char **argv) { return quote(argc); }
+`
+	directory := t.TempDir()
+	sourcePath, path := filepath.Join(directory, "split.c"), filepath.Join(directory, "split")
+	require.NoError(t, os.WriteFile(sourcePath, []byte(source), 0o600))
+	output, err := exec.CommandContext(t.Context(), "gcc", "-g", "-O2", "-freorder-blocks-and-partition", "-o", path, sourcePath).CombinedOutput()
+	require.NoError(t, err, string(output))
+	ef, err := elf.Open(path)
+	require.NoError(t, err)
+	defer ef.Close()
+	symbols, err := readFunctionSymbols(ef)
+	require.NoError(t, err)
+	require.Contains(t, symbols, "quote.cold")
+	details := describeSymbols(ef, symbols, slices.Collect(maps.Keys(symbols)))
+	require.ElementsMatch(t, []string{"main", "quote"}, details.Own)
 }
 
 func TestReadableNames(t *testing.T) {

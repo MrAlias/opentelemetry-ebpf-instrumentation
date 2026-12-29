@@ -596,6 +596,11 @@ activation, non-recording SDK spans, custom SDK implementations, and spans ended
 out of nesting order can lack an accurate parent. When no parent context is
 available, OBI creates a root trace for the dynamic call.
 
+A C, C++, or Rust function that handles a whole connection starts before OBI knows the request.
+Its span moves into the trace of the first request that the thread reads, once another dynamic
+span starts or ends inside that request. Without such a span it keeps a trace of its own, as
+does a function that returns before the request is read.
+
 For Go register-ABI functions, OBI attempts automatic scalar and string capture
 from DWARF signatures, or retained runtime method metadata in stripped binaries.
 Attributes are named `arg0`, `arg1`, and `return0`, `return1`, etc. Values are

@@ -257,6 +257,68 @@ func TestCustomSpanBuilder_EndOverridesAttr(t *testing.T) {
 	assert.Equal(t, "-13", span.CustomSpan.Attrs["status"])
 }
 
+func TestConnectionFunctionJoinsRequestReadLater(t *testing.T) {
+	const serve, readRequest, score = 1, 2, 3
+	requestTrace, requestSpan := [16]byte{1}, [8]byte{2}
+	newBuilder := func() func(cookie uint64, kind obiebpf.CustomSpanEventKind, ts uint64, inRequest bool) request.Span {
+		reg := NewCustomSpanRegistry()
+		for _, cookie := range []uint64{serve, readRequest, score} {
+			reg.Register(NewCustomSpanDef(&config.CustomSpanSpec{Name: "f", On: config.CustomSpanTarget{FunctionSpan: "f"}}, cookie))
+		}
+		builder := NewCustomSpanBuilder(reg, NewCustomSpanPairer(time.Minute))
+		return func(cookie uint64, kind obiebpf.CustomSpanEventKind, ts uint64, inRequest bool) request.Span {
+			event := makeRawEvent(cookie, kind, 0, ts)
+			event.PairKind = obiebpf.ObiUSDTPairTid()
+			event.GlobalTid = 10
+			if inRequest {
+				event.HasTraceCtx, event.InServerRequest = 1, 1
+				event.TraceID, event.SpanID = requestTrace, requestSpan
+			}
+			span, _, err := builder.Build(&event)
+			require.NoError(t, err)
+			return span
+		}
+	}
+	const start, end = obiebpf.CustomSpanKindStart, obiebpf.CustomSpanKindEnd
+
+	t.Run("call inside the request", func(t *testing.T) {
+		build := newBuilder()
+		build(serve, start, 100, false)
+		build(score, start, 110, true)
+		inner := build(score, end, 120, true)
+		outer := build(serve, end, 130, false)
+		require.Equal(t, requestTrace, [16]byte(outer.TraceID))
+		require.Equal(t, requestSpan, [8]byte(outer.ParentSpanID))
+		require.Equal(t, requestTrace, [16]byte(inner.TraceID))
+		require.Equal(t, outer.SpanID, inner.ParentSpanID)
+	})
+
+	t.Run("call that reads the request", func(t *testing.T) {
+		build := newBuilder()
+		build(serve, start, 100, false)
+		build(readRequest, start, 110, false)
+		inner := build(readRequest, end, 120, true)
+		outer := build(serve, end, 130, false)
+		require.Equal(t, requestTrace, [16]byte(outer.TraceID))
+		require.Equal(t, requestTrace, [16]byte(inner.TraceID))
+		require.Equal(t, outer.SpanID, inner.ParentSpanID)
+	})
+
+	t.Run("second request of the connection", func(t *testing.T) {
+		build := newBuilder()
+		build(serve, start, 100, false)
+		build(score, start, 110, true)
+		build(score, end, 120, true)
+		requestTrace, requestSpan = [16]byte{3}, [8]byte{4}
+		build(score, start, 210, true)
+		inner := build(score, end, 220, true)
+		outer := build(serve, end, 230, false)
+		require.Equal(t, [16]byte{1}, [16]byte(outer.TraceID))
+		require.Equal(t, requestTrace, [16]byte(inner.TraceID))
+		require.Equal(t, requestSpan, [8]byte(inner.ParentSpanID))
+	})
+}
+
 func TestDynamicSpansNestRecursivelyAcrossThreadChanges(t *testing.T) {
 	reg := NewCustomSpanRegistry()
 	pairer := NewCustomSpanPairer(time.Minute)

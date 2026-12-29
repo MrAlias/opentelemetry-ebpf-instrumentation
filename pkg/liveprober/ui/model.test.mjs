@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import * as model from "./static/model.js";
+import * as timing from "./static/timing.js";
 
 const applyCoupon = {
   args: [
@@ -55,7 +56,7 @@ test("conditions match like the kernel does", () => {
 });
 
 test("a draft becomes an action and back", () => {
-  const draft = { mode: "skip", when: [{ arg: "arg0", op: "equals", value: "FROG20" }], returns: { return0: { choice: "arg1" } }, setArgs: {} };
+  const draft = { mode: "skip", error: "", when: [{ arg: "arg0", op: "equals", value: "FROG20" }], returns: { return0: { choice: "arg1" } }, setArgs: {} };
   assert.deepEqual(model.draftProblems(draft, applyCoupon), {});
   const action = model.draftAction(draft, applyCoupon, "main.applyCoupon", { name: "x", dryRun: true, ttl: "15m" });
   assert.deepEqual(action.skip, { returns: ["arg1"] });
@@ -78,7 +79,7 @@ test("callers are warned about nil results", () => {
   const signature = { args: [], results: [{ name: "return0", type: "*Order", kind: "nilable" }, { name: "return1", type: "error", kind: "nilable" }] };
   const warnings = model.draftWarnings(model.emptyDraft(signature), signature).join("\n");
   assert.match(warnings, /every call/);
-  assert.match(warnings, /can crash/);
+  assert.match(warnings, /can fail/);
   assert.match(warnings, /believe that the call succeeded/);
 });
 
@@ -109,4 +110,60 @@ test("processes to add are the ones that OBI neither observes nor excludes", () 
   assert.deepEqual(candidates.map((item) => item.processes.map(({ pid }) => pid)), [[3, 4], [1], [2]]);
   assert.deepEqual(model.searchCandidates(candidates, "").map(({ name }) => name), ["api"]);
   assert.deepEqual(model.searchCandidates(candidates, "bash 2").map(({ processes: [{ pid }] }) => pid), [2]);
+});
+
+test("functions that can fail offer an error, constants for text, and JSON values", () => {
+  const signature = {
+    can_fail: true,
+    args: [{ name: "arg0", parameter: "sku", type: "any", kind: "any", bits: 0 }, { name: "arg1", type: "double", kind: "decimal", bits: 64 }],
+    results: [{ name: "return0", type: "String", kind: "string", bits: 0 }],
+  };
+  assert.deepEqual(model.replacementChoices(signature.results[0], signature).map(({ id }) => id), ["constant", "zero"]);
+  assert.deepEqual(model.replacementChoices(applyCoupon.args[0], applyCoupon).map(({ id }) => id), ["zero"]);
+
+  const draft = { ...model.emptyDraft(signature), mode: "fail" };
+  assert.ok(model.draftProblems(draft, signature).error);
+  draft.error = "out of stock";
+  draft.when.push({ arg: "arg1", op: "greater_than", value: "1.5" });
+  assert.deepEqual(model.draftProblems(draft, signature), {});
+  const action = model.draftAction(draft, signature, "f", { name: "fail f", dryRun: true, ttl: "15m" });
+  assert.deepEqual(action.skip, { error: "out of stock" });
+  assert.equal(model.actionDraft(action, signature).mode, "fail");
+  assert.match(model.describeAction(action, signature), /fail with "out of stock"/);
+  assert.ok(model.matchesConditions({ arg1: "2.25" }, draft.when));
+  assert.ok(!model.matchesConditions({ arg1: "1.25" }, draft.when));
+
+  draft.mode = "skip";
+  draft.returns.return0 = { choice: "constant", value: "zero" };
+  assert.ok(model.draftProblems(draft, signature).return0);
+});
+
+test("own time leaves out nested calls, and requests seen only in part are dropped", () => {
+  const call = (name, end, milliseconds, trace = "a", values = {}) => ({
+    function: name, trace_id: trace, ended_at: `2026-01-01T00:00:0${end}Z`, duration_ns: milliseconds * 1e6, values,
+  });
+  const calls = [
+    call("handler", "1.1", 100), call("lookup", "1.05", 40), call("parse", "1.03", 10), call("save", "1.07", 40),
+    call("handler", "0.6", 50, "early"), call("job", "1.2", 5, ""),
+  ];
+  const requests = timing.toRequests(calls, ["2026-01-01T00:00:00.2Z", "2026-01-01T00:00:00.9Z"]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].duration, 100e6);
+  const own = Object.fromEntries(timing.rankFunctions(requests).map((item) => [item.function, item.own / 1e6]));
+  // lookup and save overlap for 20 ms.
+  assert.deepEqual(own, { handler: 40, lookup: 30, save: 40, parse: 10 });
+});
+
+test("calls of a busy function are known only since the oldest one that OBI kept", () => {
+  const recent = [{ ended_at: "b" }, { ended_at: "a" }];
+  assert.deepEqual(timing.knownSince({ since: "s", count: 9, recent }), ["s", "a"]);
+  assert.deepEqual(timing.knownSince({ since: "s", count: 2, recent }), ["s"]);
+});
+
+test("a value is named only when its calls are clearly slower", () => {
+  const calls = (value, durations) => durations.map((duration) => ({ duration_ns: duration, values: { arg0: value, return0: "x" } }));
+  const clue = timing.slowValue([...calls("FROG20", [900, 910, 905]), ...calls("", [1, 2, 3, 2])]);
+  assert.deepEqual([clue.name, clue.value, clue.typical], ["arg0", "FROG20", 905]);
+  assert.equal(timing.slowValue([...calls("a", [900, 910, 1]), ...calls("", [1, 2, 3, 2])]), null);
+  assert.equal(timing.slowValue([...calls("a", [900, 910]), ...calls("", [1, 2, 3, 2])]), null);
 });

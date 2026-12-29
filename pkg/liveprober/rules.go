@@ -498,6 +498,7 @@ func (m *Manager) reconcileLocked() error {
 									m.calls.close(cookie)
 								}
 								if err == nil {
+									m.calls.attached(cookie, m.now())
 									result.Status = "attached"
 									m.dynamic[key] = &dynamicAttachment{result: result, span: concrete, link: probe, cookie: m.nextCookie}
 									m.reportProbe(result, 1)

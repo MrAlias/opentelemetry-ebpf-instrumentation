@@ -17,7 +17,9 @@ import (
 	"go.opentelemetry.io/collector/pdata/pprofile"
 	"go.opentelemetry.io/otel/trace"
 
+	"go.opentelemetry.io/obi/pkg/appolly/app"
 	"go.opentelemetry.io/obi/pkg/appolly/app/svc"
+	"go.opentelemetry.io/obi/pkg/config"
 )
 
 const testPeriod = 10 * time.Millisecond
@@ -101,8 +103,8 @@ func TestProfilesOverHTTP(t *testing.T) {
 	postProfiles(t, m, testProfiles(999, now, testSample{stack: []string{"other"}, samples: 1}))
 
 	var got struct {
-		Processes      []CPUProfile `json:"processes"`
-		ProfilerActive bool         `json:"profiler_active"`
+		Processes      []ProcessProfile `json:"processes"`
+		ProfilerActive bool             `json:"profiler_active"`
 	}
 	getJSON(t, m, "/profile", &got)
 	require.Len(t, got.Processes, 1, "OBI does not observe the other process")
@@ -153,4 +155,53 @@ func TestReceiveProfilesRejectsOtherContent(t *testing.T) {
 		m.Handler().ServeHTTP(response, request)
 		require.Equal(t, status, response.Code)
 	}
+}
+
+type testAddressResolver struct{ got []config.DynamicCodeAddress }
+
+func (r *testAddressResolver) ResolveLiveAddresses(_ app.PID, addresses []config.DynamicCodeAddress) []string {
+	r.got = append(r.got, addresses...)
+	names := make([]string, len(addresses))
+	for i, address := range addresses {
+		if address.File == "fraud" {
+			names[i] = "risk_score"
+		}
+	}
+	return names
+}
+
+func TestNativeWaitsGetNames(t *testing.T) {
+	profiles := pprofile.NewProfiles()
+	dictionary := profiles.Dictionary()
+	dictionary.StringTable().Append("", "off_cpu", "/app/fraud", "unknown.so")
+	dictionary.MappingTable().AppendEmpty()
+	dictionary.MappingTable().AppendEmpty().SetFilenameStrindex(2)
+	dictionary.MappingTable().AppendEmpty().SetFilenameStrindex(3)
+	profile := profiles.ResourceProfiles().AppendEmpty().ScopeProfiles().AppendEmpty().Profiles().AppendEmpty()
+	profiles.ResourceProfiles().At(0).Resource().Attributes().PutInt("process.pid", 1)
+	profile.SampleType().SetTypeStrindex(1)
+	// Two places in the same function, called from a file without names.
+	for i, address := range []uint64{0x1a40, 0x1a50} {
+		stack := dictionary.StackTable().AppendEmpty()
+		for mapping, at := range []uint64{address, 0x10} {
+			location := dictionary.LocationTable().AppendEmpty()
+			location.SetMappingIndex(int32(mapping + 1))
+			location.SetAddress(at)
+			stack.LocationIndices().Append(int32(dictionary.LocationTable().Len() - 1))
+		}
+		sample := profile.Samples().AppendEmpty()
+		sample.SetStackIndex(int32(i))
+		sample.Values().Append(100)
+	}
+
+	batches := newProfileBatches(profiles, time.Now(), func(int) bool { return true })
+	require.Len(t, batches, 1)
+	resolver := &testAddressResolver{}
+	merged := mergeProfiles(1, resolver, batches)
+	require.Len(t, resolver.got, 3, "each address is looked up once")
+	require.Equal(t, uint64(200), merged.WaitNS)
+	require.Zero(t, merged.Samples)
+	require.Equal(t, []ProfiledFunction{{Name: "risk_score", File: "fraud"}}, merged.Functions)
+	require.Equal(t, []ProfiledStack{{Frames: []int{0}, WaitNS: 200}}, merged.Stacks)
+	require.Empty(t, mergeProfiles(1, nil, batches).Functions)
 }

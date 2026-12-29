@@ -132,11 +132,14 @@ func (k *kubeCluster) obiObjects(namespaces []string) ([]client.Object, error) {
 // interface. They share a BPF map that tells the profiler which span a thread works on.
 func (k *kubeCluster) addProfiler(pod *corev1.PodSpec, configMap *corev1.ConfigMap) error {
 	config, err := yaml.Marshal(yamlMap{
-		"receivers": yamlMap{"profiling": yamlMap{"obi_process_ctx": true}},
-		"exporters": yamlMap{"otlp_http": yamlMap{"endpoint": fmt.Sprintf("http://127.0.0.1:%d", obiAPIPort)}},
+		"receivers": yamlMap{"profiling": yamlMap{"obi_process_ctx": true, "probes": []string{"offcpu"}}},
+		// One in ten waits is enough to find functions that are slow without using the CPU.
+		"extensions": yamlMap{"offcpu": yamlMap{"threshold": 0.1}},
+		"exporters":  yamlMap{"otlp_http": yamlMap{"endpoint": fmt.Sprintf("http://127.0.0.1:%d", obiAPIPort)}},
 		"service": yamlMap{
-			"telemetry": yamlMap{"metrics": yamlMap{"level": "none"}},
-			"pipelines": yamlMap{"profiles": yamlMap{"receivers": []string{"profiling"}, "exporters": []string{"otlp_http"}}},
+			"extensions": []string{"offcpu"},
+			"telemetry":  yamlMap{"metrics": yamlMap{"level": "none"}},
+			"pipelines":  yamlMap{"profiles": yamlMap{"receivers": []string{"profiling"}, "exporters": []string{"otlp_http"}}},
 		},
 	})
 	if err != nil {

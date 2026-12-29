@@ -54,7 +54,10 @@ func (c *SymbolCache) DescribeLiveSymbols(pid app.PID, symbols []string) config.
 	if err != nil {
 		return config.DynamicSymbolDetails{}
 	}
-	return describeSymbols(ef, locations, symbols)
+	var details config.DynamicSymbolDetails
+	withDebugInfo(path, ef, func(debugInfo *elf.File) { details = describeSymbols(debugInfo, locations, symbols) })
+	details.Stripped = slices.ContainsFunc(symbols, unnamedFunctionPattern.MatchString)
+	return details
 }
 
 func (pt *ProcessTracer) DescribeLiveSymbols(pid app.PID, symbols []string) config.DynamicSymbolDetails {
@@ -70,7 +73,7 @@ func describeSymbols(ef *elf.File, locations map[string]functionLocation, symbol
 		library := source == sourceLibrary || splitPartPattern.MatchString(symbol)
 		if source == sourceUnknown {
 			// Toolchains link their own objects without debug information.
-			library = libraryByName(symbol, details.Names[symbol], crates, sources.hasApplication)
+			library = !unnamedFunctionPattern.MatchString(symbol) && libraryByName(symbol, details.Names[symbol], crates, sources.hasApplication)
 		}
 		if !library {
 			details.Own = append(details.Own, symbol)

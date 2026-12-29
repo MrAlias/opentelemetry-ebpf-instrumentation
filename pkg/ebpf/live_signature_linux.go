@@ -62,7 +62,8 @@ func (c *SymbolCache) describeNativeFunction(path string, ef *elf.File, function
 	if !ok {
 		return signature, fmt.Errorf("function %q not found", function)
 	}
-	native, err := resolveNativeFunction(ef, function, location)
+	var native *nativeFunction
+	withDebugInfo(path, ef, func(debugInfo *elf.File) { native, err = resolveNativeFunction(debugInfo, function, location) })
 	if err != nil {
 		signature.ActionError = err.Error()
 		return signature, nil

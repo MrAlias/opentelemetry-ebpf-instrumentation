@@ -42,26 +42,75 @@ function measure(calls) {
   return { calls, start, duration: Math.max(...calls.map((call) => call.end)) - start };
 }
 
-/** The times from which every call of a function is known: OBI drops the oldest calls of a busy one. */
-export function knownSince(probe) {
-  return probe.count > probe.recent.length ? [probe.since, probe.recent.at(-1).ended_at] : [probe.since];
+/** Keeps the calls that OBI returns while it times functions. OBI itself drops the oldest calls of a busy one. */
+export function createRecording() {
+  return { base: null, probes: new Map() };
+}
+
+/** Adds the latest calls of the functions of one process. */
+export function recordCalls(recording, process, probes) {
+  for (const { function: name, since, recent } of probes) {
+    recording.base ??= Math.floor(Date.parse(since) / 1000);
+    const at = (timestamp) => toNanoseconds(timestamp, recording.base);
+    const key = `${process}|${name}`;
+    if (!recording.probes.has(key)) recording.probes.set(key, { process, name, attached: since, since: at(since), seen: at(since), next: 0, known: new Map(), calls: [], gaps: [] });
+    const probe = recording.probes.get(key);
+    if (probe.attached !== since) {
+      // It was attached again, and counts its calls from the start.
+      probe.gaps.push([probe.seen, at(since)]);
+      Object.assign(probe, { attached: since, seen: at(since), next: 0, known: new Map() });
+    }
+    for (const call of [...recent].sort((a, b) => a.sequence - b.sequence)) {
+      const recorded = probe.known.get(call.sequence);
+      if (recorded) {
+        // The profiler reports later than the call ends.
+        recorded.cpu_ns = call.cpu_ns;
+        continue;
+      }
+      const end = at(call.ended_at);
+      if (call.sequence > probe.next) probe.gaps.push([probe.seen, end]);
+      const added = { ...call, function: name, start: end - call.duration_ns, end };
+      probe.known.set(call.sequence, added);
+      probe.calls.push(added);
+      probe.seen = end;
+      probe.next = call.sequence + 1;
+    }
+  }
+}
+
+/** When the last recorded call ended, by the clock of OBI. */
+export const lastCallEnd = (recording) => Math.max(...[...recording.probes.values()].map(({ seen }) => seen));
+
+const overlaps = (request, [from, to]) => request.start < to && request.start + request.duration > from;
+
+/**
+ * Groups the recorded calls into the requests that made them. Leaves out calls outside a
+ * trace, and requests that can lack calls: the ones that ran while OBI dropped calls, or
+ * before every function was timed, or that began after `until`, a time from lastCallEnd.
+ */
+export function toRequests(recording, until = Infinity, excluded = new Set()) {
+  const probes = [...recording.probes.values()].filter(({ name }) => !excluded.has(name));
+  return [...Map.groupBy(probes, ({ process }) => process).values()].flatMap((members) => {
+    const since = Math.max(...members.map((probe) => probe.since));
+    const gaps = members.flatMap((probe) => probe.gaps);
+    const traces = Map.groupBy(members.flatMap(({ calls }) => calls).filter((call) => call.trace_id), (call) => call.trace_id);
+    return [...traces].map(([trace, calls]) => ({ trace, ...measure(calls) }))
+      .filter((request) => request.start >= since && request.start <= until && !gaps.some((gap) => overlaps(request, gap)));
+  });
+}
+
+/** Whether OBI dropped calls of these functions, so that requests are missing. */
+export function hasGaps(recording, excluded) {
+  return [...recording.probes.values()].some(({ name, gaps }) => !excluded.has(name) && gaps.length > 0);
 }
 
 /**
- * Groups the calls of one process into the requests that made them. Leaves out calls outside
- * a request, and requests that began before one of the times, as those can lack calls.
+ * Leaves out work that no request caused, such as waiting for the next connection. A service in
+ * which OBI sees no requests, such as a queue worker, keeps all of its work.
  */
-export function toRequests(calls, times) {
-  const traced = calls.filter((call) => call.trace_id);
-  if (!traced.length) return [];
-  const base = Math.floor(Date.parse(traced[0].ended_at) / 1000);
-  const groups = new Map();
-  for (const call of traced) {
-    const end = toNanoseconds(call.ended_at, base);
-    groups.set(call.trace_id, [...(groups.get(call.trace_id) || []), { ...call, start: end - call.duration_ns, end }]);
-  }
-  const complete = Math.max(...times.map((time) => toNanoseconds(time, base)));
-  return [...groups].map(([trace, members]) => ({ trace, ...measure(members) })).filter((request) => request.start >= complete);
+export function servedRequests(requests) {
+  const served = requests.filter(({ calls }) => !calls[0].root);
+  return served.length ? served : requests;
 }
 
 /** Orders functions by the time that the requests spent in them. */

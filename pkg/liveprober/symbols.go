@@ -31,7 +31,9 @@ type ProcessSymbols struct {
 	// OwnSymbols are the ones that do not come from a library or the runtime. It is set only
 	// for C, C++, and Rust.
 	OwnSymbols []string `json:"own_symbols,omitzero"`
-	Error      string   `json:"error,omitempty"`
+	// Stripped tells that the symbols are addresses, because the executable has no names.
+	Stripped bool   `json:"stripped,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 type ProcessInfo struct {
@@ -116,7 +118,7 @@ func (m *Manager) resolveSymbols(ctx context.Context, query symbolQuery) Process
 			}
 			if describer, ok := query.resolver.(symbolDescriber); ok && err == nil {
 				details := describer.DescribeLiveSymbols(app.PID(result.PID), result.Symbols)
-				result.Names, result.OwnSymbols = details.Names, details.Own
+				result.Names, result.OwnSymbols, result.Stripped = details.Names, details.Own, details.Stripped
 			}
 		}
 	}
@@ -124,7 +126,7 @@ func (m *Manager) resolveSymbols(ctx context.Context, query symbolQuery) Process
 		err = m.checkIdentity(ctx, &query)
 	}
 	if err != nil {
-		result.Symbols, result.Names, result.OwnSymbols = []string{}, nil, nil
+		result.Symbols, result.Names, result.OwnSymbols, result.Stripped = []string{}, nil, nil, false
 		result.Error = err.Error()
 	}
 	return result

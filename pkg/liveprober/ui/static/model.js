@@ -133,7 +133,11 @@ function splitNativeName(name) {
   return { group: shortenTypes(type), name: shortenTypes(name.slice(split + 2)) };
 }
 
+/** Functions of stripped executables have an address in the file instead of a name. */
+const isAddress = (symbol) => /\+0x[0-9a-f]+$/.test(symbol);
+
 export function splitSymbol(symbol, language) {
+  if (isAddress(symbol)) return { group: "", name: symbol };
   if (readableNames.has(symbol)) return splitNativeName(readableNames.get(symbol));
   if (language === "go") {
     const generic = symbol.indexOf("[");

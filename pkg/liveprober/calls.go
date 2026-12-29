@@ -29,6 +29,8 @@ type Call struct {
 	EndedAt    time.Time `json:"ended_at"`
 	DurationNS int64     `json:"duration_ns"`
 	TraceID    string    `json:"trace_id,omitempty"`
+	// Root tells that the call started its own trace, because OBI knew no request or other call around it.
+	Root bool `json:"root,omitempty"`
 	// CPUNS is the time on the CPU while the call's own span was the current one. It is
 	// known only while a profiler sends its samples, and for calls that they cover.
 	CPUNS *int64 `json:"cpu_ns,omitempty"`
@@ -138,6 +140,7 @@ func (m *Manager) ObserveCall(cookie uint64, span *request.Span) {
 	call := Call{EndedAt: timings.End, DurationNS: timings.End.Sub(timings.Start).Nanoseconds(), spanID: span.SpanID}
 	if span.TraceID.IsValid() {
 		call.TraceID = span.TraceID.String()
+		call.Root = !span.ParentSpanID.IsValid()
 	}
 	if span.CustomSpan != nil {
 		// The exporters own the original map.

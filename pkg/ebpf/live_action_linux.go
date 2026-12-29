@@ -89,8 +89,12 @@ func compileGoAction(exePath string, elfFile *elf.File, target actionTarget, act
 	return definition, err
 }
 
-func compileNativeAction(_ string, elfFile *elf.File, target actionTarget, action *config.DynamicActionSpec) (*dynaction.Definition, error) {
-	function, err := resolveNativeFunction(elfFile, action.Function, target.location)
+func compileNativeAction(exePath string, elfFile *elf.File, target actionTarget, action *config.DynamicActionSpec) (*dynaction.Definition, error) {
+	var function *nativeFunction
+	var err error
+	withDebugInfo(exePath, elfFile, func(debugInfo *elf.File) {
+		function, err = resolveNativeFunction(debugInfo, action.Function, target.location)
+	})
 	if err != nil {
 		return nil, err
 	}

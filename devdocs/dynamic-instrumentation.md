@@ -148,6 +148,23 @@ it, or with more than 128 MB of it, OBI goes by the names: a Rust function count
 application's when its crate has a `main` function, so other crates of a workspace count as
 libraries.
 
+A stripped C, C++, or Rust executable has no names. Its functions are then listed by their address
+in the file, such as `fraud+0x1a40`, and `stripped` is true. OBI finds them in the unwind tables,
+which stripping keeps. Spans work with these names. Actions do not, because they need the debug
+information. Some limits apply:
+
+- The addresses change with every build, so do not keep them in a configuration file.
+- `own_symbols` includes the libraries that are linked into the executable.
+- Executables built with `-fno-asynchronous-unwind-tables` have no such tables.
+- `addr2line -f -e <file with debug information> 0x1a40` tells the name.
+
+To get the names back, keep the debug information of the same build in the container of the
+service or of OBI, at the path that debuggers use:
+`/usr/lib/debug/.build-id/<first 2 digits of the build ID>/<the other digits>.debug`. `objcopy
+--only-keep-debug` creates such a file. Restart OBI after adding it. A build without debug
+information that is not stripped, which is the default of `cargo build --release`, keeps its names.
+Go also keeps them when stripped, but OBI has to know the exact Go version to read them.
+
 Use a symbol, not its readable name, in `on.function_span` or `on.function_noret`.
 Service name and namespace are empty until OBI assigns the process a service.
 HTTP 200 with `{"processes":[]}` means no discovered process matches the filter.
@@ -399,8 +416,13 @@ When you do not know which function to look at, choose a service and click
 listed, then ranks them by the time that requests spent in each one, without the time spent
 in other listed functions. It also names an argument value whose calls are clearly slower.
 **Watch** opens the function with that value filled in. Functions called more than 1000
-times a second are left out. OBI keeps the last 100 calls of each function, so on a busy
+times a second are left out, and so is work outside a request, such as waiting for the next
+connection. OBI keeps the last 100 calls of each function, so on a busy
 service the result is a sample that can miss the longest requests.
+
+For async Rust, such as services on Tokio, do not rely on this ranking. A span covers one poll of
+an async function and not the time it awaits, and one thread works on many requests, so OBI can
+assign the time to the wrong one. **What uses the CPU** is not affected.
 
 To look at a process that OBI does not observe, click **Add a service**, find it, and click
 **Start**. OBI also records its requests from then on. To undo it, click **Stop** on the
@@ -426,8 +448,13 @@ its calls keep the original arguments.
 With the [OpenTelemetry eBPF profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler)
 on the same node, the page also shows which functions use the CPU, and whether a slow Go
 function computes or waits. The profiler sees every function without a span, so in a service
-with more than 100 functions it also chooses which ones to time. It cannot see functions
-that only wait.
+with more than 100 functions it also chooses which ones to time. This makes it possible to find
+slow functions in a [stripped executable](#api), where names cannot guide the choice.
+
+With the `offcpu` probe, the profiler also samples threads that wait. OBI then times functions that
+are slow without using the CPU, and the page shows what a function waits in, such as `recv`. This
+works for code that blocks its thread. It does not see goroutines or async Rust tasks that wait,
+because they leave their thread.
 
 OBI receives profiles as OTLP over HTTP at `/v1development/profiles` on the API address. It
 needs no setting for that, and keeps the samples of the processes it observes for two minutes
@@ -437,10 +464,15 @@ in memory. Configure the profiler like this:
 receivers:
   profiling:
     obi_process_ctx: true
+    probes: [offcpu]
+extensions:
+  offcpu:
+    threshold: 0.1 # the share of waits to sample
 exporters:
   otlp_http:
     endpoint: http://127.0.0.1:8089
 service:
+  extensions: [offcpu]
   pipelines:
     profiles:
       receivers: [profiling]
@@ -452,7 +484,8 @@ host's `/sys/fs/bpf` into both OBI and the profiler, and run both in the host's 
 The profiler also needs the host's `/sys/kernel/tracing`, and exits at startup without it.
 
 `GET /v1/dynamic-instrumentation/profile` returns the sampled stacks of the processes that
-`service` selects. `profiler_active` tells whether a profiler sent data in the last 2 minutes,
+`service` selects. `samples` counts how often a stack was on the CPU, and `wait_ns` is the time of
+its sampled waits. `profiler_active` tells whether a profiler sent data in the last 2 minutes,
 so that an idle process without samples is not taken for a missing profiler. In the answer of `/calls`, `cpu_ns` is the time that a call of a Go function
 spent on the CPU, without the time in other spans inside it.
 

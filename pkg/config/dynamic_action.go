@@ -183,6 +183,9 @@ type DynamicSymbolDetails struct {
 	// Own are the functions of the application itself, without its libraries. It is nil when
 	// that is unknown.
 	Own []string
+	// Stripped tells that functions have addresses instead of names. All of them count as the
+	// application's then, because only names or debug information tell libraries apart.
+	Stripped bool
 }
 
 type DynamicFunctionSignature struct {
@@ -197,4 +200,12 @@ type DynamicFunctionSignature struct {
 	LiveError string `json:"live_error,omitempty"`
 	// ActionError explains why actions cannot target the function. It is empty when they can.
 	ActionError string `json:"action_error,omitempty"`
+}
+
+// DynamicCodeAddress is a place in the code of a process.
+type DynamicCodeAddress struct {
+	// File is the base name of the executable or library.
+	File string
+	// Address is the virtual address in the ELF file, whichever address it is mapped to.
+	Address uint64
 }

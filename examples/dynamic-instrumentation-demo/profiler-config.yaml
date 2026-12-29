@@ -2,12 +2,19 @@ receivers:
   profiling:
     # Links samples to the spans of OBI.
     obi_process_ctx: true
+    probes: [offcpu]
+
+extensions:
+  # Also samples one in ten waits, so that OBI finds functions that are slow without using the CPU.
+  offcpu:
+    threshold: 0.1
 
 exporters:
   otlp_http:
     endpoint: http://obi:8089
 
 service:
+  extensions: [offcpu]
   telemetry:
     metrics:
       level: none

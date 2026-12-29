@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,13 +23,15 @@ import (
 	"go.opentelemetry.io/collector/pdata/pprofile"
 	"go.opentelemetry.io/collector/pdata/pprofile/pprofileotlp"
 
+	"go.opentelemetry.io/obi/pkg/appolly/app"
 	"go.opentelemetry.io/obi/pkg/appolly/services"
+	"go.opentelemetry.io/obi/pkg/config"
 )
 
 const (
 	// profileRetention is the time for which received profiles are kept.
 	profileRetention = 2 * time.Minute
-	// maxProfileStacks limits the distinct stacks that one process returns, the most frequent first.
+	// maxProfileStacks limits the distinct stacks that one process returns for each kind of sample.
 	maxProfileStacks = 2000
 	// maxProfileBatchStacks limits the distinct stacks that one export stores for a process.
 	maxProfileBatchStacks = 10000
@@ -41,28 +45,44 @@ type ProfiledFunction struct {
 	File string `json:"file,omitempty"`
 }
 
-// ProfiledStack is a call stack that was seen on the CPU.
+// ProfiledStack is a call stack that was seen on the CPU, or that left it to wait.
 type ProfiledStack struct {
 	// Frames index the functions, from the innermost one outwards.
-	Frames  []int  `json:"frames"`
+	Frames []int `json:"frames"`
+	// Samples counts how often the stack was on the CPU.
 	Samples uint64 `json:"samples"`
+	// WaitNS is the time off the CPU in the waits that the profiler sampled.
+	WaitNS uint64 `json:"wait_ns,omitempty"`
 }
 
-// CPUProfile describes what a process recently ran on the CPU.
-type CPUProfile struct {
+// ProcessProfile describes what a process recently ran on the CPU, and where its threads waited.
+type ProcessProfile struct {
 	PID int `json:"pid"`
 	// PeriodNS is the CPU time that one sample stands for.
 	PeriodNS  int64              `json:"period_ns"`
 	Since     time.Time          `json:"since"`
 	Until     time.Time          `json:"until"`
 	Samples   uint64             `json:"samples"`
+	WaitNS    uint64             `json:"wait_ns"`
 	Functions []ProfiledFunction `json:"functions"`
 	Stacks    []ProfiledStack    `json:"stacks"`
 }
 
+// sampledFrame has an address instead of a name when the profiler leaves naming to the receiver,
+// as it does for C, C++, and Rust.
+type sampledFrame struct {
+	ProfiledFunction
+	address uint64
+}
+
 type sampledStack struct {
-	functions []ProfiledFunction
-	samples   uint64
+	frames  []sampledFrame
+	samples uint64
+	waitNS  uint64
+}
+
+type addressResolver interface {
+	ResolveLiveAddresses(app.PID, []config.DynamicCodeAddress) []string
 }
 
 // profileBatch holds the samples that one export has for one process.
@@ -123,7 +143,7 @@ func (s *profileStore) of(pid int, now time.Time) []*profileBatch {
 	return batches
 }
 
-// newProfileBatches reads the CPU samples of the processes that keep selects.
+// newProfileBatches reads the samples of the processes that keep selects.
 func newProfileBatches(profiles pprofile.Profiles, now time.Time, keep func(pid int) bool) []*profileBatch {
 	dictionary := profiles.Dictionary()
 	var batches []*profileBatch
@@ -141,7 +161,7 @@ func newProfileBatches(profiles pprofile.Profiles, now time.Time, keep func(pid 
 				batch.add(dictionary, profile)
 			}
 		}
-		if batch.periodNS > 0 {
+		if len(batch.stacks) > 0 {
 			batches = append(batches, batch)
 		}
 	}
@@ -149,11 +169,11 @@ func newProfileBatches(profiles pprofile.Profiles, now time.Time, keep func(pid 
 }
 
 func (b *profileBatch) add(dictionary pprofile.ProfilesDictionary, profile pprofile.Profile) {
-	// The profiler reports time off the CPU as a profile without a period.
-	if profile.Period() <= 0 || dictionaryString(dictionary, profile.PeriodType().TypeStrindex()) != "cpu" {
+	onCPU := profile.Period() > 0 && dictionaryString(dictionary, profile.PeriodType().TypeStrindex()) == "cpu"
+	waiting := dictionaryString(dictionary, profile.SampleType().TypeStrindex()) == "off_cpu"
+	if !onCPU && !waiting {
 		return
 	}
-	b.periodNS = profile.Period()
 	since := profile.Time().AsTime()
 	until := since.Add(time.Duration(profile.DurationNano()))
 	if b.since.IsZero() || since.Before(b.since) {
@@ -162,32 +182,50 @@ func (b *profileBatch) add(dictionary pprofile.ProfilesDictionary, profile pprof
 	if until.After(b.until) {
 		b.until = until
 	}
+	if waiting {
+		b.addWaits(dictionary, profile)
+		return
+	}
+	b.periodNS = profile.Period()
 	for _, sample := range profile.Samples().All() {
 		count := uint64(max(sample.TimestampsUnixNano().Len(), 1))
 		if index := int(sample.LinkIndex()); index > 0 && index < dictionary.LinkTable().Len() {
 			b.spans[dictionary.LinkTable().At(index).SpanID()] += count
 		}
-		b.addStack(stackFunctions(dictionary, int(sample.StackIndex())), count)
+		b.addStack(sampledStack{frames: stackFrames(dictionary, int(sample.StackIndex())), samples: count})
 	}
 }
 
-func (b *profileBatch) addStack(functions []ProfiledFunction, count uint64) {
-	key := stackKey(functions)
+func (b *profileBatch) addWaits(dictionary pprofile.ProfilesDictionary, profile pprofile.Profile) {
+	for _, sample := range profile.Samples().All() {
+		var wait uint64
+		for _, value := range sample.Values().All() {
+			wait += uint64(max(value, 0))
+		}
+		b.addStack(sampledStack{frames: stackFrames(dictionary, int(sample.StackIndex())), waitNS: wait})
+	}
+}
+
+func (b *profileBatch) addStack(added sampledStack) {
+	key := stackKey(added.frames)
 	if stack := b.stacks[key]; stack != nil {
-		stack.samples += count
+		stack.samples += added.samples
+		stack.waitNS += added.waitNS
 		return
 	}
 	if len(b.stacks) < maxProfileBatchStacks {
-		b.stacks[key] = &sampledStack{functions: functions, samples: count}
+		b.stacks[key] = &added
 	}
 }
 
-func stackKey(functions []ProfiledFunction) string {
+func stackKey(frames []sampledFrame) string {
 	var key strings.Builder
-	for _, function := range functions {
-		key.WriteString(function.Name)
+	for _, frame := range frames {
+		key.WriteString(frame.Name)
 		key.WriteByte(0)
-		key.WriteString(function.File)
+		key.WriteString(frame.File)
+		key.WriteByte(0)
+		key.WriteString(strconv.FormatUint(frame.address, 16))
 		key.WriteByte(0)
 	}
 	return key.String()
@@ -200,30 +238,85 @@ func dictionaryString(dictionary pprofile.ProfilesDictionary, index int32) strin
 	return dictionary.StringTable().At(int(index))
 }
 
-// stackFunctions leaves out frames that the profiler could not name.
-func stackFunctions(dictionary pprofile.ProfilesDictionary, index int) []ProfiledFunction {
-	functions := []ProfiledFunction{}
+// stackFrames leaves out frames that nothing is known about.
+func stackFrames(dictionary pprofile.ProfilesDictionary, index int) []sampledFrame {
+	frames := []sampledFrame{}
 	if index < 0 || index >= dictionary.StackTable().Len() {
-		return functions
+		return frames
 	}
-	for _, location := range dictionary.StackTable().At(index).LocationIndices().All() {
-		if location < 0 || int(location) >= dictionary.LocationTable().Len() {
+	for _, position := range dictionary.StackTable().At(index).LocationIndices().All() {
+		if position < 0 || int(position) >= dictionary.LocationTable().Len() {
 			continue
 		}
-		for _, line := range dictionary.LocationTable().At(int(location)).Lines().All() {
+		location := dictionary.LocationTable().At(int(position))
+		if location.Lines().Len() == 0 {
+			if file := mappingFile(dictionary, int(location.MappingIndex())); file != "" {
+				frames = append(frames, sampledFrame{ProfiledFunction: ProfiledFunction{File: file}, address: location.Address()})
+			}
+			continue
+		}
+		for _, line := range location.Lines().All() {
 			if line.FunctionIndex() < 0 || int(line.FunctionIndex()) >= dictionary.FunctionTable().Len() {
 				continue
 			}
 			function := dictionary.FunctionTable().At(int(line.FunctionIndex()))
 			if name := dictionaryString(dictionary, function.NameStrindex()); name != "" {
-				functions = append(functions, ProfiledFunction{Name: name, File: dictionaryString(dictionary, function.FilenameStrindex())})
+				file := dictionaryString(dictionary, function.FilenameStrindex())
+				frames = append(frames, sampledFrame{ProfiledFunction: ProfiledFunction{Name: name, File: file}})
 			}
 		}
 	}
-	return functions
+	return frames
 }
 
-// ObserveProfiles keeps the CPU samples of the processes that OBI observes.
+func mappingFile(dictionary pprofile.ProfilesDictionary, index int) string {
+	if index <= 0 || index >= dictionary.MappingTable().Len() {
+		return ""
+	}
+	name := dictionaryString(dictionary, dictionary.MappingTable().At(index).FilenameStrindex())
+	if name == "" {
+		return ""
+	}
+	return path.Base(name)
+}
+
+// nameFrames returns the stacks with the names of the functions at their addresses. Frames
+// that stay unnamed are left out.
+func nameFrames(pid int, resolver addressResolver, stacks map[string]*sampledStack) []sampledStack {
+	positions := map[config.DynamicCodeAddress]int{}
+	var addresses []config.DynamicCodeAddress
+	for _, stack := range stacks {
+		for _, frame := range stack.frames {
+			address := config.DynamicCodeAddress{File: frame.File, Address: frame.address}
+			if _, known := positions[address]; frame.Name == "" && !known {
+				positions[address] = len(addresses)
+				addresses = append(addresses, address)
+			}
+		}
+	}
+	names := make([]string, len(addresses))
+	if resolver != nil && len(addresses) > 0 {
+		names = resolver.ResolveLiveAddresses(app.PID(pid), addresses)
+	}
+
+	named := make([]sampledStack, 0, len(stacks))
+	for _, stack := range stacks {
+		frames := make([]sampledFrame, 0, len(stack.frames))
+		for _, frame := range stack.frames {
+			if frame.Name == "" {
+				frame.Name = names[positions[config.DynamicCodeAddress{File: frame.File, Address: frame.address}]]
+				frame.address = 0
+			}
+			if frame.Name != "" {
+				frames = append(frames, frame)
+			}
+		}
+		named = append(named, sampledStack{frames: frames, samples: stack.samples, waitNS: stack.waitNS})
+	}
+	return named
+}
+
+// ObserveProfiles keeps the samples of the processes that OBI observes.
 func (m *Manager) ObserveProfiles(profiles pprofile.Profiles) {
 	m.mu.Lock()
 	observed := make(map[int]bool, len(m.targets))
@@ -235,23 +328,26 @@ func (m *Manager) ObserveProfiles(profiles pprofile.Profiles) {
 	m.profiles.add(newProfileBatches(profiles, now, func(pid int) bool { return observed[pid] }), now)
 }
 
-// ListProfiles returns what the selected processes recently ran on the CPU.
-func (m *Manager) ListProfiles(criteria services.GlobDefinitionCriteria) []CPUProfile {
+// ListProfiles returns what the selected processes recently ran on the CPU, and where they waited.
+func (m *Manager) ListProfiles(criteria services.GlobDefinitionCriteria) []ProcessProfile {
 	m.mu.Lock()
-	var pids []int
-	for pid := range m.targets {
+	resolvers := map[int]addressResolver{}
+	for pid, bound := range m.targets {
 		if len(criteria) == 0 || (m.matches[pid] != nil && m.matches[pid](criteria)) {
-			pids = append(pids, pid)
+			resolver, ok := bound.tracer.(addressResolver)
+			if !ok {
+				resolver, _ = m.symbols.(addressResolver)
+			}
+			resolvers[pid] = resolver
 		}
 	}
 	now := m.now()
 	m.mu.Unlock()
-	slices.Sort(pids)
 
-	profiles := []CPUProfile{}
-	for _, pid := range pids {
+	profiles := []ProcessProfile{}
+	for _, pid := range slices.Sorted(maps.Keys(resolvers)) {
 		if batches := m.profiles.of(pid, now); len(batches) > 0 {
-			profiles = append(profiles, mergeProfiles(pid, batches))
+			profiles = append(profiles, mergeProfiles(pid, resolvers[pid], batches))
 		}
 	}
 	return profiles
@@ -265,11 +361,11 @@ func (m *Manager) ProfilerActive() bool {
 	return m.profiles.active(now)
 }
 
-func mergeProfiles(pid int, batches []*profileBatch) CPUProfile {
-	profile := CPUProfile{PID: pid, Functions: []ProfiledFunction{}, Stacks: []ProfiledStack{}}
+func mergeProfiles(pid int, resolver addressResolver, batches []*profileBatch) ProcessProfile {
+	profile := ProcessProfile{PID: pid, Functions: []ProfiledFunction{}, Stacks: []ProfiledStack{}}
 	merged := &profileBatch{stacks: map[string]*sampledStack{}}
 	for _, batch := range batches {
-		profile.PeriodNS = batch.periodNS
+		profile.PeriodNS = max(profile.PeriodNS, batch.periodNS)
 		if profile.Since.IsZero() || batch.since.Before(profile.Since) {
 			profile.Since = batch.since
 		}
@@ -278,32 +374,54 @@ func mergeProfiles(pid int, batches []*profileBatch) CPUProfile {
 		}
 		for _, stack := range batch.stacks {
 			profile.Samples += stack.samples
-			merged.addStack(stack.functions, stack.samples)
+			profile.WaitNS += stack.waitNS
+			merged.addStack(*stack)
 		}
 	}
-
-	stacks := make([]*sampledStack, 0, len(merged.stacks))
-	for _, stack := range merged.stacks {
-		stacks = append(stacks, stack)
+	// Several addresses can be in the same function.
+	named := &profileBatch{stacks: map[string]*sampledStack{}}
+	for _, stack := range nameFrames(pid, resolver, merged.stacks) {
+		named.addStack(stack)
 	}
-	slices.SortFunc(stacks, func(a, b *sampledStack) int {
-		return cmp.Or(cmp.Compare(b.samples, a.samples), strings.Compare(stackKey(a.functions), stackKey(b.functions)))
-	})
+
 	indexes := map[ProfiledFunction]int{}
-	for _, stack := range stacks[:min(len(stacks), maxProfileStacks)] {
-		frames := make([]int, 0, len(stack.functions))
-		for _, function := range stack.functions {
-			index, known := indexes[function]
+	for _, stack := range mostFrequentStacks(named.stacks) {
+		frames := make([]int, 0, len(stack.frames))
+		for _, frame := range stack.frames {
+			index, known := indexes[frame.ProfiledFunction]
 			if !known {
 				index = len(profile.Functions)
-				indexes[function] = index
-				profile.Functions = append(profile.Functions, function)
+				indexes[frame.ProfiledFunction] = index
+				profile.Functions = append(profile.Functions, frame.ProfiledFunction)
 			}
 			frames = append(frames, index)
 		}
-		profile.Stacks = append(profile.Stacks, ProfiledStack{Frames: frames, Samples: stack.samples})
+		profile.Stacks = append(profile.Stacks, ProfiledStack{Frames: frames, Samples: stack.samples, WaitNS: stack.waitNS})
 	}
 	return profile
+}
+
+// mostFrequentStacks limits the stacks on the CPU and the waiting ones separately, because
+// their numbers cannot be compared.
+func mostFrequentStacks(stacks map[string]*sampledStack) []*sampledStack {
+	sorted := func(value func(*sampledStack) uint64) []*sampledStack {
+		selected := slices.DeleteFunc(slices.Collect(maps.Values(stacks)), func(stack *sampledStack) bool { return value(stack) == 0 })
+		slices.SortFunc(selected, func(a, b *sampledStack) int {
+			return cmp.Or(cmp.Compare(value(b), value(a)), strings.Compare(stackKey(a.frames), stackKey(b.frames)))
+		})
+		return selected[:min(len(selected), maxProfileStacks)]
+	}
+	result := sorted(func(stack *sampledStack) uint64 { return stack.samples })
+	included := make(map[*sampledStack]bool, len(result))
+	for _, stack := range result {
+		included[stack] = true
+	}
+	for _, stack := range sorted(func(stack *sampledStack) uint64 { return stack.waitNS }) {
+		if !included[stack] {
+			result = append(result, stack)
+		}
+	}
+	return result
 }
 
 // fillCPUTime adds the CPU time to the calls whose spans the profiler can link samples to.

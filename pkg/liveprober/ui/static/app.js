@@ -23,6 +23,8 @@ const maxTimedRate = 1000;
 const maxRanked = 10;
 /** The profiler reports every 5 seconds, so the last calls get their CPU time later. */
 const profileDelay = 7000;
+/** OBI reports calls in batches. */
+const callDelay = 3000;
 /** Fewer samples say little about a function. */
 const minimumSamplesTime = 200e6;
 
@@ -38,6 +40,8 @@ const state = {
   /** Functions of the selected service: { symbol, group, name, own }. */
   functions: null,
   functionsError: "",
+  /** Whether the executable has addresses instead of names. */
+  stripped: false,
   query: "",
   libraries: false,
   symbol: "",
@@ -129,6 +133,7 @@ async function loadFunctions() {
   const own = processes.some((process) => process.own_symbols) ? new Set(processes.flatMap((process) => process.own_symbols || [])) : null;
   const symbols = [...new Set(processes.flatMap((process) => process.symbols))].sort();
   state.functions = symbols.map((symbol) => ({ symbol, ...model.splitSymbol(symbol, language), own: model.isOwnCode(symbol, language, module, own) }));
+  state.stripped = processes.some((process) => process.stripped);
   if (own) state.functions.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
   state.functionsError = symbols.length ? "" : processes.find((process) => process.error)?.error || "OBI found no functions in this service.";
 }
@@ -295,8 +300,8 @@ const pause = (milliseconds) => new Promise((resolve) => { setTimeout(resolve, m
 async function timeFunctions(service, functions) {
   const id = model.ruleID("time", service, "");
   const run = {
-    service: service.key, phase: "attaching", view: "slow", requests: new Map(), endsAt: 0,
-    failed: 0, busy: new Set(), longest: Infinity, error: "", cancelled: false,
+    service: service.key, phase: "attaching", view: "slow", recording: timing.createRecording(), requests: [], endsAt: 0,
+    failed: 0, busy: new Set(), error: "", cancelled: false,
   };
   state.timing = run;
   draw();
@@ -324,16 +329,16 @@ async function timeFunctions(service, functions) {
       if (await readTimedCalls(run, service)) await put().catch(() => {});
       drawTiming();
     }
-    if (state.profile) {
-      await pause(profileDelay);
-      await readTimedCalls(run, service);
-    }
+    // The requests that already began can still finish.
+    const until = timing.lastCallEnd(run.recording);
+    await pause(state.profile ? profileDelay : callDelay);
+    await readTimedCalls(run, service, until);
   } catch (error) {
     run.error = error.message;
   } finally {
     await fromInstances(instances, (instance) => api.deleteRule(instance, id));
     // The clues name arguments as the source code does.
-    const clues = [...Map.groupBy([...run.requests.values()].flatMap((request) => request.calls), (call) => call.function)].filter(([, calls]) => timing.slowValue(calls));
+    const clues = [...Map.groupBy(run.requests.flatMap((request) => request.calls), (call) => call.function)].filter(([, calls]) => timing.slowValue(calls));
     await Promise.all(clues.map(([symbol]) => fetchSignature(service, symbol)));
     run.phase = "done";
     await loadRules();
@@ -342,7 +347,7 @@ async function timeFunctions(service, functions) {
 }
 
 /** Returns whether it found functions that are called too often to go on timing them. */
-async function readTimedCalls(run, service) {
+async function readTimedCalls(run, service, until) {
   const answers = await fromInstances(instancesOf(service), (instance) => (
     api.get(instance, "/calls", { service: model.pidSelector(processesOn(service, instance)) })
   ));
@@ -353,13 +358,8 @@ async function readTimedCalls(run, service) {
     if (count / seconds > maxTimedRate) run.busy.add(name);
   }
   const kept = probes.filter((probe) => !run.busy.has(probe.function));
-  for (const { count, recent } of kept) {
-    if (count > recent.length) run.longest = Math.min(run.longest, Date.parse(recent[0].ended_at) - Date.parse(recent.at(-1).ended_at));
-  }
-  for (const [process, group] of Map.groupBy(kept, (probe) => probe.process)) {
-    const calls = group.flatMap((probe) => probe.recent.map((call) => ({ ...call, function: probe.function })));
-    for (const request of timing.toRequests(calls, group.flatMap(timing.knownSince))) run.requests.set(`${process}|${request.trace}`, request);
-  }
+  for (const [process, group] of Map.groupBy(kept, (probe) => probe.process)) timing.recordCalls(run.recording, process, group);
+  run.requests = timing.toRequests(run.recording, until, run.busy);
   return run.busy.size > before;
 }
 
@@ -427,7 +427,7 @@ function select(service, symbol) {
   const serviceChanged = service !== state.service;
   const symbolChanged = serviceChanged || symbol !== state.symbol;
   if (serviceChanged) {
-    Object.assign(state, { service, serviceReady: false, profile: null, functions: null, functionsError: "", query: "" });
+    Object.assign(state, { service, serviceReady: false, profile: null, functions: null, functionsError: "", stripped: false, query: "" });
     byId("search").value = "";
   }
   if (symbolChanged) {
@@ -571,6 +571,7 @@ function drawFunctions() {
   const hidden = state.functions.length - scoped.length;
   render(list,
     state.functionsError && el("p", { class: "muted" }, state.functionsError),
+    state.stripped && el("p", { class: "muted" }, "This executable was stripped of its names, so functions show their address in the file."),
     !found.length && hidden > 0 && el("p", { class: "muted" }, `No match in the service's own code. ${plural(hidden, "function")} in libraries and the runtime are not searched.`),
     [...groups].map(([group, items]) => el("section", {},
       group && el("h3", { title: group }, el("bdi", {}, group)),
@@ -652,26 +653,27 @@ function drawTiming() {
     onclick: () => timeFunctions(service, functions),
   }, label);
   const tooMany = functions.length > maxTimed && el("p", { class: "error" },
-    `${plural(functions.length, "function")} are too many to time at once. Search for a package to choose at most ${maxTimed}.`);
+    `${plural(functions.length, "function")} are too many to time at once. ${state.stripped
+      ? "Run the OpenTelemetry eBPF profiler next to OBI, so that this page can choose the ones that matter." : `Search for a package to choose at most ${maxTimed}.`}`);
 
   if (!run) {
     render(byId("timing"),
       el("h1", {}, "Where does the time go?"),
       el("p", {}, `Not sure which function to look at? OBI can time them for ${timingSeconds} seconds and show where the slow requests spend their time. This adds spans to your traces while it runs.`),
-      tooMany, start(`Time ${active.length ? "the " : ""}${plural(functions.length, "function")}${active.length ? " that used the CPU lately" : ""}`));
+      tooMany, start(`Time ${active.length ? "the " : ""}${plural(functions.length, "function")}${active.length ? " that worked or waited lately" : ""}`));
     return;
   }
   if (run.phase !== "done") {
     render(byId("timing"),
       el("h1", {}, "Where does the time go?"),
       el("p", { role: "status" }, run.phase === "attaching" ? "Attaching to the functions…"
-        : `${run.cancelled || run.endsAt <= Date.now() ? "Finishing" : `${Math.ceil((run.endsAt - Date.now()) / 1000)} seconds left`}. ${plural(run.requests.size, "request")} so far.`),
+        : `${run.cancelled || run.endsAt <= Date.now() ? "Finishing" : `${Math.ceil((run.endsAt - Date.now()) / 1000)} seconds left`}. ${plural(timing.servedRequests(run.requests).length, "request")} so far.`),
       el("button", { type: "button", "data-focus": "time-stop", disabled: run.phase === "attaching" || run.cancelled, onclick: () => { run.cancelled = true; drawTiming(); } }, "Finish now"));
     return;
   }
 
   const heading = el("div", { class: "heading" }, el("h1", {}, "Where the time goes"), start("Time again"));
-  if (run.error || !run.requests.size) {
+  if (run.error || !run.requests.length) {
     render(byId("timing"), heading, tooMany, el("p", { class: run.error ? "error" : "" }, run.error
       || (run.busy.size ? "These functions run too often to time them this way." : "No request called any of these functions. Try again while the service handles requests.")));
     return;
@@ -686,11 +688,17 @@ function spentHow(calls) {
   return el("div", { class: "muted" }, share < 0.2 ? "mostly waiting" : share > 0.6 ? "mostly on the CPU" : `${Math.round(share * 100)}% on the CPU`);
 }
 
+/** Names what a function waits for. This also helps to recognize one that has no name. */
+function waitNote(symbol) {
+  const name = state.profile && profile.waitsIn(state.profile, symbol);
+  return name ? el("div", { class: "muted" }, "waits in ", el("code", {}, name)) : null;
+}
+
 function drawCPU() {
   const service = selectedService();
   byId("cpu").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length;
   if (byId("cpu").hidden) return;
-  if (!state.profile) {
+  if (!state.profile?.total) {
     render(byId("cpu"), el("p", { class: "muted" }, state.profilerActive
       ? "The profiler has not seen this service on the CPU in the last 2 minutes."
       : "To also see what uses the CPU, run the OpenTelemetry eBPF profiler next to OBI and let it send its data there."));
@@ -710,14 +718,16 @@ function drawCPU() {
 const percent = (share) => `${share > 0 && share < 0.01 ? "<1" : Math.round(share * 100)}%`;
 
 function ranking(run, service) {
-  const all = [...run.requests.values()];
+  const all = timing.servedRequests(run.requests);
+  const others = run.requests.length - all.length;
   const slow = timing.slowest(all);
   const requests = run.view === "slow" ? slow : all;
   const ranked = timing.rankFunctions(requests);
   const typical = (items) => model.formatDuration(model.quantile(items.map((request) => request.duration), 0.5));
   const calls = Map.groupBy(all.flatMap((request) => request.calls), (call) => call.function);
   const left = [
-    run.longest < Infinity && `The service is busy, so this is a sample. Requests longer than about ${model.formatDuration(run.longest * 1e6)} can be missing.`,
+    timing.hasGaps(run.recording, run.busy) && "The service is busy, so this is a sample that can lack the longest requests.",
+    others && `${plural(others, "call")} outside a request ${others === 1 ? "is" : "are"} left out.`,
     run.failed && `${plural(run.failed, "function")} could not be timed.`,
     run.busy.size && `Left out because they run very often: ${[...run.busy].map((symbol) => model.splitSymbol(symbol, service.language).name).join(", ")}. Their time counts toward the function that calls them.`,
   ].filter(Boolean).join(" ");
@@ -737,7 +747,7 @@ function ranking(run, service) {
           el("td", {}, el("code", { title: model.fullName(item.function) }, name)),
           el("td", {}, el("div", { class: "share" },
             el("progress", { max: 1, value: item.share, "aria-label": `${Math.round(item.share * 100)}% of the time` }),
-            el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest)))), spentHow(calls.get(item.function))),
+            el("span", { class: "count" }, model.formatDuration(Math.round(item.ownPerRequest)))), spentHow(calls.get(item.function)), waitNote(item.function)),
           el("td", { class: "count" }, Number(item.callsPerRequest.toPrecision(2)).toLocaleString()),
           el("td", {}, clue && [`${model.formatDuration(clue.typical)} when ${argument} is `, el("code", {}, clue.value === "" ? "empty" : clue.value), `, otherwise ${model.formatDuration(clue.otherwise)}`]),
           el("td", {}, el("button", {
@@ -843,9 +853,10 @@ function cpuNote(share, symbol) {
   const found = work?.total >= minimumSamplesTime ? work.callees.filter((callee) => callee.share >= 0.1).slice(0, 3) : [];
   // Without calls into other functions there is nothing to look at next.
   const callees = found.some(({ name }) => name) ? found : [];
-  if (share === null && !callees.length) return null;
+  const wait = state.profile && profile.waitsIn(state.profile, symbol);
+  if (share === null && !callees.length && !wait) return null;
   const parts = callees.map(({ name, share: part }) => `${name || "its own code"} (${percent(part)})`).join(", ");
-  return el("p", {}, share !== null && share < 0.2 && "It mostly waits, for example for a timer, a lock, or the network. ", parts && `Its CPU time goes to ${parts}.`);
+  return el("p", {}, share !== null && share < 0.2 && "It mostly waits, for example for a timer, a lock, or the network. ", parts && `Its CPU time goes to ${parts}. `, wait && ["It waits in ", el("code", {}, wait), "."]);
 }
 
 const figure = (label, value) => el("div", {}, el("dt", {}, label), el("dd", {}, value));

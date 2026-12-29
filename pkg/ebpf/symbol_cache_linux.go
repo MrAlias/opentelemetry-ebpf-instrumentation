@@ -33,6 +33,7 @@ type (
 
 type cachedSymbols struct {
 	functions map[string]functionLocation
+	index     functionIndex
 	bytes     int64
 }
 
@@ -52,38 +53,44 @@ func NewSymbolCache(cfg config.DynamicInstrumentationConfig) *SymbolCache {
 }
 
 func (c *SymbolCache) symbols(path string, ef *elf.File) (map[string]functionLocation, error) {
+	cached, err := c.load(path, ef)
+	return cached.functions, err
+}
+
+func (c *SymbolCache) load(path string, ef *elf.File) (cachedSymbols, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return cachedSymbols{}, err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return nil, errors.New("executable identity unavailable")
+		return cachedSymbols{}, errors.New("executable identity unavailable")
 	}
 	key := symbolIdentity{dev: stat.Dev, inode: stat.Ino, size: info.Size(), modified: info.ModTime().UnixNano()}
 	if c.entries != nil {
 		if cached, found := c.entries.Get(key); found {
-			return cached.functions, nil
+			return cached, nil
 		}
 	}
-	functions, err := readFunctionSymbols(ef)
+	functions, err := readExecutableFunctions(path, ef)
 	if err != nil {
-		return nil, err
+		return cachedSymbols{}, err
 	}
 	var cost int64
 	for name := range functions {
 		cost += int64(len(name)) + 128
 	}
+	symbols := cachedSymbols{functions: functions, index: newFunctionIndex(functions), bytes: cost}
 	if c.entries != nil && cost <= c.maxBinaryBytes && cost <= c.maxBytes {
 		for c.bytes+cost > c.maxBytes {
 			c.entries.RemoveOldest()
 		}
 		c.bytes += cost
-		c.entries.Add(key, cachedSymbols{functions: functions, bytes: cost})
+		c.entries.Add(key, symbols)
 	}
-	return functions, nil
+	return symbols, nil
 }
 
 func readFunctionSymbols(ef *elf.File) (map[string]functionLocation, error) {

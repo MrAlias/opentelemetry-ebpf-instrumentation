@@ -73,6 +73,9 @@ struct HttpInfo {
     response_observation: u8,
 }
 
+const RINGBUF_HEADER_LEN: usize = 8;
+pub const KERNEL_HTTP_RECORD_LEN: u32 = (size_of::<HttpInfo>() + RINGBUF_HEADER_LEN) as u32;
+
 /// `http_request_trace_t`, from the Go uprobes.
 #[repr(C)]
 #[derive(Clone, Copy)]

@@ -13,7 +13,8 @@ FIELDS = ("kind", "method", "url", "status", "peer", "host", "hostPort",
 
 
 def normalize(span):
-    values = {field: str(span[field]) for field in FIELDS}
+    values = {field: str(span[field]) for field in FIELDS if field in span}
+    # The Go agent leaves the lengths out of client spans.
     values["hasParent"] = set(span["parentSpanID"]) != {"0"}
     # Other trace ids are random, so only the one the client sent can match.
     values["incomingTrace"] = span["traceID"] == INCOMING_TRACE
@@ -34,8 +35,23 @@ def rust_spans(text):
         yield normalize(json.loads(line))
 
 
+def check_injected(name, text):
+    """Each call must carry the id of the client span reported for it."""
+    headers = re.findall(r"^SINK (\S+)", text, re.M)
+    if not headers:
+        return
+    ids = set(re.findall(r'"spanID":\s?"(\w+)"', text))
+    matched = [h for h in headers if h != "none" and h.split("-")[2] in ids]
+    print(f"{name} agent: {len(matched)} of {len(headers)} calls carry the id "
+          "of a reported span")
+    if len(matched) != len(headers):
+        sys.exit(f"NOT INJECTED: {headers}")
+
+
 def main():
     logs = [open(path, errors="replace").read() for path in sys.argv[1:3]]
+    check_injected("Go", logs[0])
+    check_injected("Rust", logs[1])
     go, rust = list(go_spans(logs[0])), list(rust_spans(logs[1]))
     print(f"Go agent: {len(go)} spans, Rust agent: {len(rust)} spans")
 

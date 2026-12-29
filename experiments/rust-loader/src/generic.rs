@@ -61,15 +61,28 @@ const KPROBES: &[Kprobe] = &[
     probe("sys_ioctl", Some("obi_kprobe_sys_ioctl"), None, true),
 ];
 
+/// Needed next to the message program that adds trace context: requests it
+/// handles do not reach `tcp_sendmsg`.
+#[rustfmt::skip]
+const PROPAGATION_KPROBES: &[Kprobe] = &[
+    probe("tcp_rate_check_app_limited", Some("obi_kprobe_tcp_rate_check_app_limited"), None, false),
+    probe("tcp_sendmsg_fastopen", Some("obi_kprobe_tcp_rate_check_app_limited"), None, false),
+];
+
 /// Keeps the probes attached until dropped.
 pub struct Attached {
     pub links: Vec<Link>,
     _socket_filter: OwnedFd,
 }
 
-pub fn attach(object: &Object) -> Result<Attached> {
+pub fn attach(object: &Object, propagate_context: bool) -> Result<Attached> {
     let mut links = Vec::new();
-    for kprobe in KPROBES {
+    let propagation = if propagate_context {
+        PROPAGATION_KPROBES
+    } else {
+        &[]
+    };
+    for kprobe in KPROBES.iter().chain(propagation) {
         for (program, retprobe) in [(kprobe.entry, false), (kprobe.exit, true)] {
             let Some(name) = program else { continue };
             match attach_kprobe(object, name, kprobe.symbol, retprobe) {

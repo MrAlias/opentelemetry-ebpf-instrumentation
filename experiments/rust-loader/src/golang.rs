@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Counterpart of `pkg/internal/goexec` and `pkg/internal/ebpf/gotracer`, for
-//! net/http on amd64: function addresses from the target's ELF, its
+//! net/http: function addresses from the target's ELF, its
 //! return instructions, and the struct offsets of its Go version.
 
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use libbpf_rs::{Link, MapCore, MapFlags, Object as BpfObject, UprobeOpts};
-use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
+use object::{Architecture, Object, ObjectSection, ObjectSymbol, SymbolKind};
 use serde_json::Value;
 
 use crate::generic::program;
@@ -28,6 +28,8 @@ const OFFSETS_HEADER: &str = include_str!("../../../bpf/gotracer/go_offsets.h");
 const FIRST_SLOT: usize = 1;
 
 const X86_BITS: u32 = 64;
+/// `RET`, which returns to the link register.
+const ARM_RET: [u8; 4] = [0xc0, 0x03, 0x5f, 0xd6];
 
 /// Linux's internal dev_t reserves its lower 20 bits for the minor number.
 const KERNEL_MINOR_BITS: u32 = 20;
@@ -49,13 +51,25 @@ const PROBES: &[GoProbe] = &[
     GoProbe { symbol: "net/http.(*response).WriteHeader", entry: Some("obi_uprobe_http2ResponseWriterStateWriteHeader"), exit: None },
     GoProbe { symbol: "net/http.(*conn).serve", entry: Some("obi_uprobe_connServe"), exit: Some("obi_uprobe_connServeRet") },
     GoProbe { symbol: "net.(*netFD).Read", entry: Some("obi_uprobe_netFdRead"), exit: Some("obi_uprobe_netFdReadRet") },
-    GoProbe { symbol: "net/textproto.readMIMEHeader", entry: Some("obi_uprobe_readMimeHeader"), exit: None },
     GoProbe { symbol: "net.(*netFD).Write", entry: Some("obi_uprobe_netFdWrite"), exit: None },
     GoProbe { symbol: "net.(*netFD).Close", entry: Some("obi_uprobe_netFdClose"), exit: None },
     GoProbe { symbol: "net/http.(*Transport).roundTrip", entry: Some("obi_uprobe_roundTrip"), exit: Some("obi_uprobe_roundTripReturn") },
     GoProbe { symbol: "net/http.(*persistConn).roundTrip", entry: Some("obi_uprobe_persistConnRoundTrip"), exit: None },
     GoProbe { symbol: "net/http.persistConnWriter.Write", entry: Some("obi_uprobe_persistConnWriterWrite"), exit: None },
 ];
+
+const HEADER_PROBE: GoProbe = GoProbe {
+    symbol: "net/textproto.readMIMEHeader",
+    entry: Some("obi_uprobe_readMimeHeader"),
+    exit: None,
+};
+
+/// Reads the headers one by one, for kernels without `bpf_loop`.
+const LEGACY_HEADER_PROBE: GoProbe = GoProbe {
+    symbol: "net/textproto.(*Reader).readContinuedLineSlice",
+    entry: None,
+    exit: Some("obi_uprobe_readContinuedLineSliceReturns"),
+};
 
 /// (struct, field, slot of the offsets table), from structmembers.go.
 #[rustfmt::skip]
@@ -95,7 +109,7 @@ struct Function {
     returns: Vec<u64>,
 }
 
-pub fn attach(bpf: &BpfObject, pid: u32) -> Result<Vec<Link>> {
+pub fn attach(bpf: &BpfObject, pid: u32, has_bpf_loop: bool) -> Result<Vec<Link>> {
     let path = PathBuf::from(format!("/proc/{pid}/exe"));
     let binary = std::fs::read(&path)?;
     let elf = object::File::parse(&*binary)?;
@@ -104,7 +118,12 @@ pub fn attach(bpf: &BpfObject, pid: u32) -> Result<Vec<Link>> {
     write_offsets(bpf, &File::open(&path)?, version)?;
 
     let mut links = Vec::new();
-    for probe in PROBES {
+    let header_probe = if has_bpf_loop {
+        &HEADER_PROBE
+    } else {
+        &LEGACY_HEADER_PROBE
+    };
+    for probe in PROBES.iter().chain([header_probe]) {
         let function = find_function(&elf, &binary, probe.symbol)?;
         // A return probe would corrupt the stack that Go moves, so each RET
         // instruction gets an entry probe instead.
@@ -157,12 +176,30 @@ fn find_function(elf: &object::File, binary: &[u8], name: &str) -> Result<Functi
         .get(entry as usize..(entry + symbol.size()) as usize)
         .context("function is outside the file")?;
 
-    let returns = Decoder::with_ip(X86_BITS, code, entry, DecoderOptions::NONE)
+    let returns = match elf.architecture() {
+        Architecture::X86_64 => x86_returns(code, entry),
+        Architecture::Aarch64 => arm_returns(code, entry),
+        other => bail!("unsupported architecture {other:?}"),
+    };
+    Ok(Function { entry, returns })
+}
+
+fn x86_returns(code: &[u8], entry: u64) -> Vec<u64> {
+    Decoder::with_ip(X86_BITS, code, entry, DecoderOptions::NONE)
         .into_iter()
         .filter(|instruction| instruction.mnemonic() == Mnemonic::Ret)
         .map(|instruction| instruction.ip())
-        .collect();
-    Ok(Function { entry, returns })
+        .collect()
+}
+
+fn arm_returns(code: &[u8], entry: u64) -> Vec<u64> {
+    code.as_chunks::<{ ARM_RET.len() }>()
+        .0
+        .iter()
+        .zip((entry..).step_by(ARM_RET.len()))
+        .filter(|(instruction, _)| **instruction == ARM_RET)
+        .map(|(_, at)| at)
+        .collect()
 }
 
 fn write_offsets(bpf: &BpfObject, exe: &File, version: &str) -> Result<()> {

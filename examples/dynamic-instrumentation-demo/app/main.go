@@ -21,6 +21,7 @@ type checkoutRequest struct {
 	Region        string `json:"region"`
 	PaymentMethod string `json:"payment_method"`
 	LoyaltyTier   string `json:"loyalty_tier"`
+	DeliverySpeed string `json:"delivery_speed"`
 }
 
 type checkoutResponse struct {
@@ -33,6 +34,7 @@ type checkoutResponse struct {
 	Risk            int64    `json:"risk"`
 	LoyaltyPoints   int64    `json:"loyalty_points,omitempty"`
 	Recommendations []string `json:"recommendations,omitempty"`
+	DeliveryDays    *int64   `json:"delivery_days,omitempty"`
 	DurationMS      int64    `json:"duration_ms"`
 }
 
@@ -117,12 +119,16 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("recommendations unavailable: %v", err)
 	}
+	deliveryDays, err := fetchDeliveryDays(r.Context(), request.DeliverySpeed, request.Region)
+	if err != nil {
+		log.Printf("delivery estimate unavailable: %v", err)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(checkoutResponse{
 		CartID: request.CartID, Coupon: request.Coupon,
 		SubtotalCents: subtotal, TaxCents: tax, ShippingCents: shipping, TotalCents: total,
-		Risk: risk, LoyaltyPoints: points, Recommendations: recommendations,
+		Risk: risk, LoyaltyPoints: points, Recommendations: recommendations, DeliveryDays: deliveryDays,
 		DurationMS: time.Since(started).Milliseconds(),
 	})
 }
@@ -132,6 +138,7 @@ func setDefaults(request *checkoutRequest) {
 	request.Region = cmp.Or(request.Region, "WA")
 	request.PaymentMethod = cmp.Or(request.PaymentMethod, "card")
 	request.LoyaltyTier = cmp.Or(request.LoyaltyTier, "basic")
+	request.DeliverySpeed = cmp.Or(request.DeliverySpeed, "standard")
 }
 
 //go:noinline

@@ -11,11 +11,12 @@ readonly TRACE_COUNT=3
 # Service, port, path, and function of each service that the checkout calls directly. A pattern
 # stands for the mangled names of C++ and Rust.
 readonly DIRECT_SERVICES='[
-    {"service": "tax-c", "port": "18086", "path": "/tax", "function": "tax_cents"},
+    {"service": "tax-c", "port": "18086", "path": "/taxes", "function": "tax_cents"},
     {"service": "shipping-cpp", "port": "18087", "path": "/quote", "function": "*quote_cents*"},
     {"service": "fraud-rust", "port": "18088", "path": "/score", "function": "*risk_score*"},
     {"service": "recommendations-python", "port": "18089", "path": "/recommendations", "function": "recommendations.recommend"},
-    {"service": "loyalty-ruby", "port": "18090", "path": "/points", "function": "Loyalty::Program#points"}
+    {"service": "loyalty-ruby", "port": "18090", "path": "/points", "function": "Loyalty::Program#points"},
+    {"service": "delivery-dotnet", "port": "18091", "path": "/delivery", "function": "Shop.Delivery.DeliveryPlanner.EstimateDays"}
 ]'
 
 tmpdir=""
@@ -213,7 +214,10 @@ validate_trace() {
             | one("coupon-checkout"; "GET \(.path)") as $client
             | one(.service; "GET \(.path)") as $server
             | one(.service; .span) as $function
-            | [$client, $go_processing], [$server, $client], [$function, $server]
+            # OBI adds this span between the two for some languages.
+            | .service as $service
+            | ([$spans[] | select(.service == $service and .name == "processing")][0] // $server) as $parent
+            | [$client, $go_processing], [$server, $client], [$function, $parent]
           ]
         | if all(.[]; .[0].parentSpanId == .[1].spanId) then true
           else error("one or more spans have the wrong direct parent")

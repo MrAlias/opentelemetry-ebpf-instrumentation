@@ -13,7 +13,7 @@ enum { k_default_port = 18086 };
 static int handle_tax(const char *path, const char *query, char *body, size_t body_size) {
     char region[16];
     char amount[32];
-    if (strcmp(path, "/tax") != 0) {
+    if (strcmp(path, "/taxes") != 0) {
         return 404;
     }
     if (!http_query_value(query, "region", region, sizeof(region)) ||

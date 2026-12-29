@@ -17,6 +17,10 @@ var (
 	skus           = []string{"frog-plush", "frog-plush", "frog-mug", "frog-plush", "frog-lamp", "frog-mug", "frog-plush"}
 	paymentMethods = []string{"card", "card", "wallet", "card", "card", "wallet", "card", "card", "gift_card", "card", "wallet"}
 	loyaltyTiers   = []string{"basic", "silver", "basic", "basic", "silver", "basic", "gold", "basic", "silver", "basic", "basic", "silver", "basic"}
+	deliverySpeeds = []string{
+		"standard", "express", "standard", "standard", "same_day", "standard", "express", "standard", "standard",
+		"express", "standard", "standard", "same_day", "standard", "express", "standard", "standard",
+	}
 )
 
 func pick(values []string, sequence int) string {
@@ -37,8 +41,9 @@ func main() {
 			coupon = "FROG20"
 		}
 		body := fmt.Sprintf(
-			`{"cart_id":"cart-%06d","coupon":"%s","sku":"%s","region":"%s","payment_method":"%s","loyalty_tier":"%s"}`,
-			sequence, coupon, pick(skus, sequence), pick(regions, sequence), pick(paymentMethods, sequence), pick(loyaltyTiers, sequence),
+			`{"cart_id":"cart-%06d","coupon":"%s","sku":"%s","region":"%s","payment_method":"%s","loyalty_tier":"%s","delivery_speed":"%s"}`,
+			sequence, coupon, pick(skus, sequence), pick(regions, sequence), pick(paymentMethods, sequence),
+			pick(loyaltyTiers, sequence), pick(deliverySpeeds, sequence),
 		)
 		request, err := http.NewRequest(http.MethodPost, target, bytes.NewBufferString(body))
 		if err == nil {

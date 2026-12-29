@@ -7,8 +7,9 @@ profiler sends its samples to OBI, which shows what uses the CPU.
 
 The primary scenario is intentionally deterministic. Most Go checkouts finish
 quickly, but requests using `FROG20` take about 900 ms longer. Every checkout is
-a distributed request through services in eight languages. OBI exports the connected HTTP spans and any function spans to
-both Splunk Observability Cloud and a local Tempo evidence mirror.
+a distributed request through services in nine languages. OBI exports the
+connected HTTP spans and any function spans to both Splunk Observability Cloud
+and a local Tempo evidence mirror.
 
 ```text
 loadgen -> coupon-checkout (Go) -> inventory-java -> inventory-node
@@ -17,11 +18,12 @@ loadgen -> coupon-checkout (Go) -> inventory-java -> inventory-node
                                 -> fraud-rust
                                 -> loyalty-ruby
                                 -> recommendations-python
+                                -> delivery-dotnet
 ```
 
 Each service that the checkout calls directly, except Java, has a
 [smaller fault of its own](#try-the-other-languages), of 110 to 150 ms. A checkout
-succeeds without the loyalty points and the recommendations, and fails without the others.
+succeeds without the loyalty points, recommendations, and delivery estimate, and fails without the others.
 
 The Java fixture uses the OpenTelemetry Java agent for its HTTP server/client
 spans. OBI's Java agent coexists with it and parents dynamically selected
@@ -64,14 +66,15 @@ services expose these loopback-only endpoints for manual traffic:
 | `coupon-checkout` | Go | <http://127.0.0.1:18081> | Primary latency investigation |
 | `inventory-java` | Java | <http://127.0.0.1:18084> | Inventory lookup and Node catalog client |
 | `inventory-node` | Node.js | <http://127.0.0.1:18085> | Product availability and pricing catalog |
-| `tax-c` | C | <http://127.0.0.1:18091> | Sales tax of a region |
-| `shipping-cpp` | C++ | <http://127.0.0.1:18092> | Shipping quote for a region |
-| `fraud-rust` | Rust | <http://127.0.0.1:18093> | Risk score of a payment |
-| `recommendations-python` | Python | <http://127.0.0.1:18094> | Related products |
-| `loyalty-ruby` | Ruby | <http://127.0.0.1:18095> | Loyalty points |
+| `tax-c` | C | <http://127.0.0.1:18092> | Sales tax of a region |
+| `shipping-cpp` | C++ | <http://127.0.0.1:18093> | Shipping quote for a region |
+| `fraud-rust` | Rust | <http://127.0.0.1:18094> | Risk score of a payment |
+| `recommendations-python` | Python | <http://127.0.0.1:18095> | Related products |
+| `loyalty-ruby` | Ruby | <http://127.0.0.1:18096> | Loyalty points |
+| `delivery-dotnet` | .NET | <http://127.0.0.1:18097> | Delivery time |
 
-The containers listen on `18080`, `18082`, `18083`, and `18086` to `18090`, while their host
-mappings use `18081`, `18084`, `18085`, and `18091` to `18095`. Keeping those ranges separate
+The containers listen on `18080`, `18082`, `18083`, and `18086` to `18091`, while their host
+mappings use `18081`, `18084`, `18085`, and `18092` to `18097`. Keeping those ranges separate
 prevents Docker's port proxies from matching OBI's service selector.
 
 The page is [OBI's own web interface](../../devdocs/dynamic-instrumentation.md#web-interface).
@@ -93,15 +96,17 @@ the C++ and Rust services list the longer names that the compiler gave to their 
 
 | Service | Function | Slow when | A change to try |
 | --- | --- | --- | --- |
-| `tax-c` | `tax_cents` | `arg0` is `NY` | Return `0` |
-| `shipping-cpp` | `quote_cents` | `arg0` is `HI` | Return `999` |
-| `fraud-rust` | `risk_score` | `arg0` is `gift_card` | Return `50` |
-| `recommendations-python` | `recommendations.recommend` | `arg0` is `frog-lamp` | Return `[]`, or fail with an error |
-| `loyalty-ruby` | `Loyalty::Program#points` | `arg0` is `gold` | Return `0`, or fail with an error |
+| `tax-c` | `tax_cents` | `region` is `NY` | Return `0` |
+| `shipping-cpp` | `quote_cents` | `region` is `HI` | Return `999` |
+| `fraud-rust` | `risk_score` | `payment_method` is `gift_card` | Return `50` |
+| `recommendations-python` | `recommendations.recommend` | `sku` is `frog-lamp` | Return `[]`, or fail with an error |
+| `loyalty-ruby` | `Loyalty::Program#points` | `tier` is `gold` | Return `0`, or fail with an error |
+| `delivery-dotnet` | `Shop.Delivery.DeliveryPlanner.EstimateDays` | `speed` is `same_day` | Return `1`, or fail with an error |
 
-OBI loads an agent into the Python and Ruby services for this, which `interpreter_agents: true`
+OBI loads an agent into the Python, Ruby, and .NET services for this, which `interpreter_agents: true`
 in [`obi-config.yaml`](obi-config.yaml) allows. The C, C++, and Rust services are built with debug
-information, from which OBI reads the arguments of their functions.
+information, from which OBI reads the arguments of their functions. Their spans show how long
+each call took but not its values, so click **Only some calls** and type the value from the table.
 
 ## Prove the existing API before using the UI
 
@@ -110,7 +115,7 @@ List symbols for all services:
 ```sh
 curl --fail --silent --show-error --get \
   http://127.0.0.1:8090/obi/v1/dynamic-instrumentation/symbols \
-  --data-urlencode 'service=[{"open_ports":"18080,18082-18083,18086-18090"}]'
+  --data-urlencode 'service=[{"open_ports":"18080,18082-18083,18086-18091"}]'
 ```
 
 Each process includes a `language` field, which is `generic` for C. Go symbols resemble
@@ -210,8 +215,8 @@ Kubernetes.
 ## Splunk presentation
 
 In Splunk APM, filter for `coupon-checkout` in namespace `obi-dynamic-demo` and
-open a checkout trace. It includes the services in all eight languages. Use Splunk APM to
-inspect the traces and diagnose application behavior.
+open a checkout trace. It includes the services in all nine languages. Use
+Splunk APM to inspect the traces and diagnose application behavior.
 
 ## Stop and reset
 

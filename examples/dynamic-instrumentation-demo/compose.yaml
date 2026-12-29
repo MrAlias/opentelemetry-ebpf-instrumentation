@@ -9,11 +9,12 @@ services:
     environment:
       PORT: "18080"
       JAVA_INVENTORY_URL: http://inventory-java:18082/availability
-      TAX_URL: http://tax-c:18086/tax
+      TAX_URL: http://tax-c:18086/taxes
       SHIPPING_URL: http://shipping-cpp:18087/quote
       FRAUD_URL: http://fraud-rust:18088/score
       RECOMMENDATIONS_URL: http://recommendations-python:18089/recommendations
       LOYALTY_URL: http://loyalty-ruby:18090/points
+      DELIVERY_URL: http://delivery-dotnet:18091/delivery
     depends_on:
       - inventory-java
       - tax-c
@@ -21,6 +22,7 @@ services:
       - fraud-rust
       - recommendations-python
       - loyalty-ruby
+      - delivery-dotnet
 
   inventory-java:
     build:
@@ -53,7 +55,7 @@ services:
       context: ./native-services
       target: tax-c
     ports:
-      - "127.0.0.1:18091:18086"
+      - "127.0.0.1:18092:18086"
     environment:
       PORT: "18086"
 
@@ -62,7 +64,7 @@ services:
       context: ./native-services
       target: shipping-cpp
     ports:
-      - "127.0.0.1:18092:18087"
+      - "127.0.0.1:18093:18087"
     environment:
       PORT: "18087"
 
@@ -70,7 +72,7 @@ services:
     build:
       context: ./rust-service
     ports:
-      - "127.0.0.1:18093:18088"
+      - "127.0.0.1:18094:18088"
     environment:
       PORT: "18088"
 
@@ -78,7 +80,7 @@ services:
     build:
       context: ./python-service
     ports:
-      - "127.0.0.1:18094:18089"
+      - "127.0.0.1:18095:18089"
     environment:
       PORT: "18089"
 
@@ -86,9 +88,17 @@ services:
     build:
       context: ./ruby-service
     ports:
-      - "127.0.0.1:18095:18090"
+      - "127.0.0.1:18096:18090"
     environment:
       PORT: "18090"
+
+  delivery-dotnet:
+    build:
+      context: ./dotnet-service
+    ports:
+      - "127.0.0.1:18097:18091"
+    environment:
+      PORT: "18091"
 
   loadgen:
     build:
@@ -144,6 +154,7 @@ services:
       - fraud-rust
       - recommendations-python
       - loyalty-ruby
+      - delivery-dotnet
       - collector
 
   profiler:

@@ -20,10 +20,12 @@ func TestCheckoutCallsEveryService(t *testing.T) {
 		"fraud-rust":             `{"risk":10}`,
 		"recommendations-python": `{"recommendations":["frog-mug"]}`,
 		"loyalty-ruby":           `{"points":115}`,
+		"delivery-dotnet":        `{"delivery_days":0}`,
 	})
 
 	if response.TaxCents != 650 || response.ShippingCents != 874 || response.Risk != 10 ||
-		response.LoyaltyPoints != 115 || len(response.Recommendations) != 1 {
+		response.LoyaltyPoints != 115 || len(response.Recommendations) != 1 ||
+		response.DeliveryDays == nil || *response.DeliveryDays != 0 {
 		t.Fatalf("response = %+v", response)
 	}
 	if want := response.SubtotalCents + 650 + 874; response.TotalCents != want {
@@ -39,7 +41,7 @@ func TestCheckoutWithoutOptionalServices(t *testing.T) {
 		"fraud-rust":     `{"risk":10}`,
 	})
 
-	if response.LoyaltyPoints != 0 || len(response.Recommendations) != 0 {
+	if response.LoyaltyPoints != 0 || len(response.Recommendations) != 0 || response.DeliveryDays != nil {
 		t.Fatalf("response = %+v", response)
 	}
 }

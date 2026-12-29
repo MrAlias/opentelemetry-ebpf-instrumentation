@@ -37,6 +37,9 @@ discovery:
     - open_ports: "18090"
       name: loyalty-ruby
       namespace: obi-dynamic-demo
+    - open_ports: "18091"
+      name: delivery-dotnet
+      namespace: obi-dynamic-demo
 
 javaagent:
   enabled: true
@@ -48,7 +51,7 @@ dynamic_instrumentation:
   enabled: true
   listen_address: 0.0.0.0:8089
   allow_actions: true
-  # Lets OBI load an agent into the Python and Ruby services.
+  # Lets OBI load an agent into the Python, Ruby, and .NET services.
   interpreter_agents: true
   request_timeout: 10s
   rules: []

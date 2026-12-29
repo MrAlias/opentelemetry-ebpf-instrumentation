@@ -1052,11 +1052,11 @@ demo-smoke:
 	curl --fail --silent --show-error http://127.0.0.1:18081/healthz
 	curl --fail --silent --show-error http://127.0.0.1:18084/healthz
 	curl --fail --silent --show-error http://127.0.0.1:18085/healthz
-	curl --fail --silent --show-error 'http://127.0.0.1:[18091-18095]/healthz'
+	curl --fail --silent --show-error 'http://127.0.0.1:[18092-18097]/healthz'
 	curl --fail --silent --show-error --output /dev/null --header 'Content-Type: application/json' \
 		--data '{"cart_id":"smoke","coupon":"","sku":"frog-plush"}' http://127.0.0.1:18081/checkout
 	curl --fail --silent --show-error http://127.0.0.1:8090/obi/healthz
 	curl --fail --silent --show-error --output /dev/null --get http://127.0.0.1:8090/obi/v1/dynamic-instrumentation/symbols \
-		--data-urlencode 'service=[{"open_ports":"18080,18082-18083,18086-18090"}]'
+		--data-urlencode 'service=[{"open_ports":"18080,18082-18083,18086-18091"}]'
 	curl --fail --silent --show-error --output /dev/null http://127.0.0.1:8090/obi/v1/dynamic-instrumentation/rules
 	bash $(DYNAMIC_DEMO_DIR)/verify-trace-chain.sh

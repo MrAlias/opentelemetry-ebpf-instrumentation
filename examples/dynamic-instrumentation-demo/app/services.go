@@ -22,7 +22,7 @@ func fetchTax(ctx context.Context, region string, amountCents int64) (int64, err
 	var tax struct {
 		Cents int64 `json:"tax_cents"`
 	}
-	err := getJSON(ctx, cmp.Or(os.Getenv("TAX_URL"), "http://tax-c:18086/tax"), url.Values{
+	err := getJSON(ctx, cmp.Or(os.Getenv("TAX_URL"), "http://tax-c:18086/taxes"), url.Values{
 		"region": {region}, "amount_cents": {strconv.FormatInt(amountCents, 10)},
 	}, &tax)
 	return tax.Cents, err
@@ -70,6 +70,19 @@ func fetchLoyaltyPoints(ctx context.Context, tier string, totalCents int64) (int
 		"tier": {tier}, "total_cents": {strconv.FormatInt(totalCents, 10)},
 	}, &loyalty)
 	return loyalty.Points, err
+}
+
+// fetchDeliveryDays returns nil without an estimate, because zero means today.
+//
+//go:noinline
+func fetchDeliveryDays(ctx context.Context, speed, region string) (*int64, error) {
+	var estimate struct {
+		Days *int64 `json:"delivery_days"`
+	}
+	err := getJSON(ctx, cmp.Or(os.Getenv("DELIVERY_URL"), "http://delivery-dotnet:18091/delivery"), url.Values{
+		"speed": {speed}, "region": {region},
+	}, &estimate)
+	return estimate.Days, err
 }
 
 func getJSON(ctx context.Context, endpoint string, query url.Values, result any) error {

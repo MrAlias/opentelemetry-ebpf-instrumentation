@@ -815,7 +815,7 @@
         },
         "interpreter_agents": {
           "type": "boolean",
-          "description": "Permits OBI to load an agent into running Python and Ruby processes, which spans and actions on their functions need.",
+          "description": "Permits OBI to load an agent into running Python, Ruby, and .NET processes, which spans and actions on their functions need.",
           "default": false,
           "x-env-var": "OTEL_EBPF_DYNAMIC_INSTRUMENTATION_INTERPRETER_AGENTS"
         },

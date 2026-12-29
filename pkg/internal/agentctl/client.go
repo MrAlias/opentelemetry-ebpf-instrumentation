@@ -28,7 +28,7 @@ const (
 	DetachAction
 	RenewAction
 	DescribeFunction
-	// Heartbeat keeps the spans of a Python or Ruby process going. It returns a number that changes
+	// Heartbeat keeps the spans of a Python, Ruby, or .NET process going. It returns a number that changes
 	// when the process loads code.
 	Heartbeat
 )

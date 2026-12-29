@@ -4,6 +4,7 @@
 *.dll
 *.so
 *.dylib
+!pkg/internal/dotnet/embedded/*
 
 .DS_Store
 

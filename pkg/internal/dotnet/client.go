@@ -19,15 +19,24 @@ const (
 // queryProcessInfo2 queries a runtime's diagnostic socket for its process identity.
 // The caller bounds the operation with a context deadline.
 func queryProcessInfo2(ctx context.Context, socketPath string) (processInfo, error) {
-	request, err := encodeIPCMessage(ipcCommandSetProcess, ipcCommandProcessInfo2, nil)
+	payload, err := requestIPC(ctx, socketPath, ipcCommandSetProcess, ipcCommandProcessInfo2, nil)
 	if err != nil {
-		return processInfo{}, err
+		return processInfo{}, fmt.Errorf("requesting ProcessInfo2: %w", err)
+	}
+	return decodeProcessInfo2(payload)
+}
+
+// requestIPC sends one command and returns the payload of the response.
+func requestIPC(ctx context.Context, socketPath string, commandSet, commandID uint8, payload []byte) ([]byte, error) {
+	request, err := encodeIPCMessage(commandSet, commandID, payload)
+	if err != nil {
+		return nil, err
 	}
 
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", socketPath)
 	if err != nil {
-		return processInfo{}, fmt.Errorf("connecting to diagnostic socket: %w", err)
+		return nil, fmt.Errorf("connecting to diagnostic socket: %w", err)
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -35,18 +44,18 @@ func queryProcessInfo2(ctx context.Context, socketPath string) (processInfo, err
 
 	_, err = io.Copy(conn, bytes.NewReader(request))
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return processInfo{}, ctxErr
+		return nil, ctxErr
 	}
 	if err != nil {
-		return processInfo{}, fmt.Errorf("sending ProcessInfo2 request: %w", err)
+		return nil, fmt.Errorf("sending request: %w", err)
 	}
 
-	payload, err := readIPCResponse(conn)
+	response, err := readIPCResponse(conn)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return processInfo{}, ctxErr
+		return nil, ctxErr
 	}
 	if err != nil {
-		return processInfo{}, fmt.Errorf("reading ProcessInfo2 response: %w", err)
+		return nil, fmt.Errorf("reading response: %w", err)
 	}
-	return decodeProcessInfo2(payload)
+	return response, nil
 }

@@ -42,9 +42,11 @@ type message struct {
 	Attributes             map[string]string `json:"attrs"`
 }
 
-func (a *application) messages() []message {
+func (a *application) messages() []message { return a.recorded("recorded()") }
+
+func (a *application) recorded(expression string) []message {
 	var recorded []string
-	require.NoError(a.t, json.Unmarshal([]byte(a.eval("recorded()")), &recorded))
+	require.NoError(a.t, json.Unmarshal([]byte(a.eval(expression)), &recorded))
 	messages := make([]message, 0, len(recorded))
 	for _, text := range recorded {
 		m := message{operation: text[:1], cookie: text[1 : 1+cookieLength], key: text[1 : 1+keyLength]}
@@ -55,7 +57,7 @@ func (a *application) messages() []message {
 			m.span, rest = rest[:spanLength], rest[spanLength:]
 			m.parent, rest = rest[:spanLength], rest[spanLength:]
 			require.Len(a.t, rest, len("011"))
-			m.adopt = rest[2] == '1'
+			m.adopt = rest[2] != '0'
 		case "e":
 			require.NoError(a.t, json.Unmarshal([]byte(rest), &m), rest)
 		default:
@@ -93,9 +95,13 @@ func (a *application) attach(functions ...string) *Target {
 }
 
 func checkNesting(a *application, call, failing string) {
+	checkMessages(a, call, failing, "recorded()")
+}
+
+func checkMessages(a *application, call, failing, recorded string) {
 	t := a.t
 	require.Equal(t, "7", a.eval(call))
-	messages := a.messages()
+	messages := a.recorded(recorded)
 	require.Equal(t, "s1 s2 e2 c1 e1 c", operations(messages))
 	outer, inner := messages[0], messages[1]
 	require.True(t, outer.adopt)
@@ -107,7 +113,7 @@ func checkNesting(a *application, call, failing string) {
 	require.Equal(t, map[string]string{"arg0": "3", "arg1": "2", "return0": "7"}, messages[4].Attributes)
 
 	require.Contains(t, a.eval(failing), "negative")
-	messages = a.messages()
+	messages = a.recorded(recorded)
 	require.Equal(t, "s1 s2 e2 c1 e1 c", operations(messages))
 	require.Equal(t, 2, messages[2].Status)
 	require.Equal(t, map[string]string{"arg0": "-1", "exception.message": "negative"}, messages[2].Attributes)

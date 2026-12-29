@@ -4,7 +4,7 @@ Dynamic instrumentation adds internal spans to running processes without restart
 OBI. OBI discovers processes and instruments native/Go functions with uprobes.
 For Java, its injectable Byte Buddy agent instruments methods with enter/exit advice.
 For Node.js, its injected agent wraps exported CommonJS functions and methods.
-For Python and Ruby, an agent that OBI loads on demand replaces the functions.
+For Python, Ruby, and .NET, an agent that OBI loads on demand replaces the functions.
 Configure it separately from application discovery and log enrichment:
 
 ```yaml
@@ -200,8 +200,8 @@ the named-function API above resolves addresses and return sites inside OBI.
 
 ## Actions
 
-An action changes how a function of a Go, C, C++, Rust, Java, Node.js, Python, or Ruby process
-executes, to contain a failure while a fix rolls out. It can skip the function or replace its arguments, optionally only for
+An action changes how a function of a Go, C, C++, Rust, Java, Node.js, Python, Ruby, or .NET
+process executes, to contain a failure while a fix rolls out. It can skip the function or replace its arguments, optionally only for
 calls whose arguments match. The process is not restarted or patched on disk, and
 removing the action restores the original behavior on the next call.
 
@@ -347,6 +347,22 @@ supports works. As for Java and Node.js, an action stops 30 seconds after OBI la
 - In Ruby, `arg0` is the first parameter, and keywords follow the positional ones. A default that
   the caller did not pass matches no condition.
 
+### .NET actions
+
+The [agent that records spans](#net-methods-and-values) carries out these actions too, with the same
+settings, expiry, and kernels as for Python and Ruby.
+
+- Constants can be booleans, numbers, characters, strings, enum names, and `Guid`, also when they
+  are nullable. Other types accept `zero`, which is null or an empty struct, or an argument of a
+  compatible type. OBI refuses a value that does not fit.
+- For a method that returns a `Task` or `ValueTask`, `skip.returns` is the value that awaiting it
+  gives. `skip.error` makes the task fail.
+- `skip.error` throws an `InvalidOperationException`.
+- A null argument matches no condition, not even `not_equals`.
+- Overloaded methods are refused, because their names are the same.
+- Values of a generic type parameter, references such as `out` parameters, and types such as
+  `Span<T>` cannot be set or compared.
+
 To run the live tests of native actions on a supported kernel:
 
 ```sh
@@ -449,7 +465,7 @@ input has no file to watch.
 | `watch_interval` | `1s` | Configuration polling interval. |
 | `request_timeout` | `10s` | Maximum wait for asynchronous discovery in an API response. |
 | `ttl` | `5m` | Expiry of incomplete span pairs and inherited goroutine context, not attached probes. |
-| `interpreter_agents` | `false` | Lets OBI load an agent into [Python and Ruby](#python-and-ruby-functions-and-values) processes. |
+| `interpreter_agents` | `false` | Lets OBI load an agent into [Python, Ruby](#python-and-ruby-functions-and-values), and [.NET](#net-methods-and-values) processes. |
 | `max_probes` | `1024` | Maximum concurrently managed PID/function probes. |
 | `symbol_cache_entries` | `32` | Maximum executable identities in each tracer's LRU. |
 | `symbol_cache_bytes` | `67108864` | Total estimated symbol storage per tracer's LRU. |
@@ -872,4 +888,73 @@ separated by colons:
 
 ```sh
 sudo go test ./pkg/internal/interpreter
+```
+
+## .NET methods and values
+
+OBI loads an agent into a .NET process the first time that you list its methods, or that a rule
+selects it, when `interpreter_agents: true` is set:
+
+```yaml
+dynamic_instrumentation:
+  listen_address: 127.0.0.1:8089
+  interpreter_agents: true
+  rules:
+    - service:
+        - open_ports: "8080"
+      spans:
+        - name: checkout
+          on:
+            function_span: "Shop.Checkout.*"
+```
+
+It requires .NET 8 or newer on amd64 or arm64. OBI asks the runtime to load the agent through its
+[diagnostic port](https://learn.microsoft.com/dotnet/core/diagnostics/diagnostic-port), copies the
+agent to the temporary directory of the process, and leaves it there. The agent attaches as a
+profiler, because the runtime lets only a profiler replace the code of a method. It cannot be
+loaded when:
+
+- another profiler is active, such as the automatic instrumentation of OpenTelemetry or an APM agent;
+- `DOTNET_EnableDiagnostics=0` turned the diagnostic port off;
+- the temporary directory is read-only;
+- the application was trimmed or compiled ahead of time (Native AOT).
+
+| Pattern | Matches |
+| --- | --- |
+| `Shop.Checkout.Total` | All overloads of a method. |
+| `Shop.Cart+Line.Total` | A method of a nested class. |
+| `Shop.Repository.Find` | A method of the generic class `Repository<T>`. |
+| `Program.Total` | A local function of the top-level statements. |
+
+Constructors, iterators, lambdas, methods that the compiler generated, and assemblies whose names
+start with `System`, `Microsoft`, or `OpenTelemetry` are excluded. So are methods that use the
+runtime's own async support instead of the compiler's. A method that ends with an explicit tail call,
+which F# emits, is listed but cannot be attached. Spans support `function_span`.
+
+A method that already runs, such as an endless loop, can contain a copy of a small method. That copy
+stays as it is until the running method is called again.
+
+Arguments are `arg0` to `arg11` without `this`, then come `return0` and `exception.message`. The span
+of a method that returns a task lasts until the task ends, and `return0` is its value. The same limits
+apply as for Python. The agent does not call `ToString` of the application. It shows
+arrays, the collections of .NET, and the fields of objects, such as `Order(Id=7, Code='FROG20')`.
+This can expose application data.
+
+The spans of an ASP.NET Core request join its trace, on whichever thread it continues, and requests
+that a method sends become its children. HTTP/2 requests share a connection, so their methods start a
+new trace, like background work does. With a recorded `Activity` of the OpenTelemetry SDK, that
+activity is the parent, and activities that start inside the method are children of the dynamic span.
+
+In a loop, the agent took 2 to 5 microseconds for a recorded call, without the time of the eBPF
+program. A method that had a span or an action is not inlined again until the process restarts.
+
+When OBI restarts, the agent moves to the new OBI. A process keeps the version of the agent that it
+loaded first.
+
+The source is in `pkg/internal/dotnet/agent`. After changing it, run `make dotnet-agent-build`, which
+requires the .NET SDK, clang, and lld, and commit the files in `pkg/internal/dotnet/embedded`. The
+tests need root and the .NET SDK:
+
+```sh
+sudo go test -run Dotnet ./pkg/internal/interpreter
 ```

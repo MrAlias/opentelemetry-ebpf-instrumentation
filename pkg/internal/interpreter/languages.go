@@ -4,12 +4,15 @@
 package interpreter // import "go.opentelemetry.io/obi/pkg/internal/interpreter"
 
 import (
+	"context"
 	_ "embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
 
+	"go.opentelemetry.io/obi/pkg/appolly/app"
 	"go.opentelemetry.io/obi/pkg/appolly/app/svc"
+	"go.opentelemetry.io/obi/pkg/internal/dotnet"
 )
 
 //go:embed agent.py
@@ -32,6 +35,8 @@ type language struct {
 	schedule func(thread *remoteThread, symbols map[string]uint64, code uint64) error
 	// wake makes the main thread run scheduled code although it waits, for example for a request.
 	wake func(thread *remoteThread, symbols map[string]uint64, code string) error
+	// load starts the agent of a runtime that needs none of the above.
+	load func(ctx context.Context, pid app.PID, startTime uint64, endpoint string, token []byte) error
 }
 
 var languages = map[svc.InstrumentableType]*language{
@@ -57,6 +62,7 @@ end
 		schedule: scheduleRuby,
 		wake:     wakeRuby,
 	},
+	svc.InstrumentableDotnet: {name: ".NET", load: dotnet.LoadAgent},
 }
 
 func (l *language) source(endpoint string, token []byte) string {

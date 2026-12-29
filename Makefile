@@ -466,6 +466,12 @@ java-clean:
 .PHONY: java-verify
 java-verify: java-spotless-check java-test java-build
 
+# .NET agent target. The files that it builds are committed, because few machines have the .NET SDK.
+.PHONY: dotnet-agent-build
+dotnet-agent-build:
+	@echo "### Building .NET agent"
+	pkg/internal/dotnet/agent/build.sh
+
 # image-build is only used for local development. GH actions that build and publish the image don't make use of it
 .PHONY: image-build
 image-build:

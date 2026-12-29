@@ -103,7 +103,7 @@ func (m *Manager) applyActionLocked(rule string, pid int, action *config.Dynamic
 	}
 
 	key := dynamicKey{pid: pid, function: action.Function}
-	if desired[key] {
+	if desired[key] || m.heldByOtherRuleLocked(key, rule) {
 		return fail(errors.New("function already has an action"))
 	}
 	if !m.now().Before(expires) {
@@ -146,6 +146,22 @@ func (m *Manager) applyActionLocked(rule string, pid int, action *config.Dynamic
 	slog.Warn("dynamic action attached", "rule", rule, "action", action.Name, "pid", pid,
 		"function", action.Function, "dry_run", action.DryRun, "expires", expires)
 	return result
+}
+
+// heldByOtherRuleLocked reports whether another rule attached an action to the function and
+// still requests one, so a new rule never displaces it.
+func (m *Manager) heldByOtherRuleLocked(key dynamicKey, rule string) bool {
+	current := m.actions[key]
+	if current == nil || current.rule == rule {
+		return false
+	}
+	holder, exists := m.rules[current.rule]
+	if !exists || !slices.Contains(m.matchingPIDsLocked(holder.definition.Service), key.pid) {
+		return false
+	}
+	return slices.ContainsFunc(holder.definition.Actions, func(action config.DynamicActionSpec) bool {
+		return action.Function == key.function && m.now().Before(holder.actionExpiry(&action))
+	})
 }
 
 func (m *Manager) actionResultLocked(rule string, pid int, action *config.DynamicActionSpec) ActionResult {

@@ -24,7 +24,7 @@ const (
 func (s *service) addActionTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "preview_action",
-		Description: "Prepare a mitigation for a function and count the calls it would change, without changing anything. Skip the function and return chosen values or fail with an error, or run it with replaced arguments. Call describe_function first for the names of the arguments, the results, and whether it can fail.",
+		Description: "Prepare a mitigation for a function and count the calls it would change, without changing anything. Skip the function and return chosen values or fail with an error, or run it with replaced arguments. Call describe_function first for the names of the arguments, the results, and whether it can fail. A function can have one action at a time: pass rule_id to change an earlier preview.",
 		Annotations: &mcp.ToolAnnotations{Title: "Preview an action", DestructiveHint: new(false), OpenWorldHint: new(false)},
 	}, s.previewAction)
 	mcp.AddTool(server, &mcp.Tool{
@@ -42,13 +42,15 @@ type previewActionInput struct {
 	Skip       *ActionSkip       `json:"skip,omitempty" jsonschema:"return or fail without running the function; exactly one of skip and set_args is required"`
 	SetArgs    map[string]string `json:"set_args,omitempty" jsonschema:"arguments to replace before the function runs, such as {\"arg0\": \"100\"}; takes the same values as skip.returns"`
 	TTLMinutes int               `json:"ttl_minutes,omitempty" jsonschema:"minutes until the preview stops on its own; 15 by default and at most 60"`
+	RuleID     string            `json:"rule_id,omitempty" jsonschema:"earlier preview to replace with this one, which keeps the ID and counts calls from zero; a live action is never replaced"`
 }
 
 type actionOutput struct {
-	RuleID    string         `json:"rule_id"`
-	Rules     []RuleInstance `json:"rules"`
-	NextStep  string         `json:"next_step"`
-	OBIErrors []OBIError     `json:"obi_errors,omitempty"`
+	RuleID      string         `json:"rule_id"`
+	ActiveSince string         `json:"active_since,omitempty" jsonschema:"when the action went live; pass it as started_after to see only traces from after this change"`
+	Rules       []RuleInstance `json:"rules"`
+	NextStep    string         `json:"next_step"`
+	OBIErrors   []OBIError     `json:"obi_errors,omitempty"`
 
 	CannotGoLive []OBIError `json:"cannot_go_live,omitempty" jsonschema:"where apply_action will fail, and why"`
 }
@@ -68,6 +70,9 @@ func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, inp
 	if err := checkFunctionsExist(results, []string{input.Function}); err != nil {
 		return nil, output, err
 	}
+	if err := checkNoOtherAction(ctx, results, input.RuleID, input.Function); err != nil {
+		return nil, output, err
+	}
 	service, err := json.Marshal([]Selector{input.Service})
 	if err != nil {
 		return nil, output, err
@@ -77,10 +82,17 @@ func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, inp
 		Name: input.Name, Function: input.Function, When: input.When, Skip: input.Skip, SetArgs: input.SetArgs,
 		DryRun: true, TTL: ttl.String(),
 	}
+	targets := actionTargets(results, service, action)
 	output.RuleID = newRuleID(input.Name)
+	if input.RuleID != "" {
+		output.RuleID = input.RuleID
+		if err := s.replacePreview(ctx, input.RuleID, targets); err != nil {
+			return nil, output, err
+		}
+	}
 
 	var applied []appliedAction
-	applied, output.OBIErrors, err = applyActions(ctx, output.RuleID, ttl, actionTargets(results, service, action))
+	applied, output.OBIErrors, err = applyActions(ctx, output.RuleID, ttl, targets)
 	if err != nil {
 		return nil, output, err
 	}
@@ -95,6 +107,72 @@ func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, inp
 		output.NextStep += " It cannot go live everywhere: see cannot_go_live."
 	}
 	return nil, output, nil
+}
+
+// replacePreview checks that the rule is only a preview, and removes it where the new one will not overwrite it.
+func (s *service) replacePreview(ctx context.Context, ruleID string, targets []actionTarget) error {
+	if !strings.HasPrefix(ruleID, rulePrefix) {
+		return errors.New("only a preview from preview_action can be replaced")
+	}
+	previews, failed, err := s.findActions(ctx, ruleID)
+	if err != nil {
+		return err
+	}
+	if len(failed) != 0 {
+		return fmt.Errorf("OBI %s did not answer, so the action may be live there: %s", failed[0].OBI, failed[0].Error)
+	}
+	if slices.ContainsFunc(previews, func(preview obiResult[ruleState]) bool { return !preview.value.Actions[0].DryRun }) {
+		return fmt.Errorf("%s is live; remove_instrumentation restores the original behavior, then preview the new action", ruleID)
+	}
+	for _, preview := range previews {
+		if slices.ContainsFunc(targets, func(target actionTarget) bool { return target.client.name == preview.client.name }) {
+			continue
+		}
+		if err := preview.client.deleteRule(ctx, ruleID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkNoOtherAction protects existing actions, because OBI can silently detach one in favor of a newer rule.
+func checkNoOtherAction(ctx context.Context, results []obiResult[[]processSymbols], ruleID, function string) error {
+	pids := make(map[*obiClient][]int, len(results))
+	clients := make([]*obiClient, 0, len(results))
+	for _, result := range results {
+		clients = append(clients, result.client)
+		for i := range result.value {
+			pids[result.client] = append(pids[result.client], result.value[i].PID)
+		}
+	}
+	for _, result := range queryAll(clients, func(client *obiClient) ([]ruleState, error) { return client.rules(ctx) }) {
+		if result.err != nil {
+			return fmt.Errorf("OBI %s: checking for other actions: %w", result.client.name, result.err)
+		}
+		for i := range result.value {
+			rule := &result.value[i]
+			if rule.ID == ruleID {
+				continue
+			}
+			for _, action := range rule.ActionResults {
+				if action.Status == "attached" && action.Function == function && slices.Contains(pids[result.client], action.PID) {
+					return otherActionError(rule.ID, action.DryRun)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func otherActionError(ruleID string, preview bool) error {
+	switch {
+	case !strings.HasPrefix(ruleID, rulePrefix):
+		return fmt.Errorf("rule %s, which this server did not create, already has an action on this function; ask the user about it", ruleID)
+	case preview:
+		return fmt.Errorf("%s already previews an action on this function; pass it as rule_id to replace it", ruleID)
+	default:
+		return fmt.Errorf("%s is live on this function; remove_instrumentation restores the original behavior, then preview the new action", ruleID)
+	}
 }
 
 // liveActionProblems warns early about processes that only support previews.
@@ -154,6 +232,7 @@ func (s *service) applyAction(ctx context.Context, _ *mcp.CallToolRequest, input
 		return nil, output, err
 	}
 	output.OBIErrors = slices.Concat(failed, output.OBIErrors)
+	output.ActiveSince = activeSince()
 	output.Rules = actionRules(applied)
 	output.NextStep = applyNextStep(applied, len(output.OBIErrors) != 0)
 	return nil, output, nil
@@ -166,7 +245,7 @@ func applyNextStep(applied []appliedAction, incomplete bool) string {
 	case hasActionStatus(applied, "pending"):
 		return "The action is still loading in some processes. Poll list_instrumentation until it is attached."
 	default:
-		return "The action is live. Measure its effect with fresh traces, and call remove_instrumentation if it does not help or once a permanent fix is deployed."
+		return "The action is live. Measure its effect: call find_traces with started_after set to active_since, and wait_for_traces. Then call remove_instrumentation if it does not help or once a permanent fix is deployed."
 	}
 }
 
@@ -202,7 +281,7 @@ func checkPreviewMatched(previews []obiResult[ruleState]) error {
 		}
 	}
 	if matched == 0 {
-		return fmt.Errorf("the preview matched none of the %d calls it saw; wait for traffic, or preview it again with other conditions", calls)
+		return fmt.Errorf("the preview matched none of the %d calls it saw; wait for traffic, or preview other conditions with this rule_id", calls)
 	}
 	return nil
 }

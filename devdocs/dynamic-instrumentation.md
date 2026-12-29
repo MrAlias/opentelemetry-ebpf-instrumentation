@@ -255,6 +255,10 @@ The counters are probe hits: Go enters a function again after growing its stack 
 preempting it, so they can slightly exceed the number of logical calls.
 Delete the rule to remove its actions; `DELETE .../probes` does not affect them.
 
+A function of a process has one action at a time. The rule that attached it keeps it, and an
+action of another rule reports `function already has an action`. If that other rule still exists
+when the first one ends, its action takes over, so delete it if you no longer want it.
+
 Actions stop when the rule is deleted, when `ttl` passes, and when OBI exits,
 including after a crash. The expiry is also checked inside the process, so it holds
 even if OBI hangs. OBI logs each action it attaches or removes.

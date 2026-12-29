@@ -132,14 +132,37 @@ func TestActionExpiresNoLaterThanItsRule(t *testing.T) {
 	require.True(t, tracer.attached[1].closed)
 }
 
-func TestActionConflictKeepsFirstRule(t *testing.T) {
-	m, tracer, _ := actionManager(t)
-	require.Equal(t, http.StatusOK, putRule(m, "a", actionRule).Code)
-	response := putRule(m, "b", actionRule)
-	require.Equal(t, http.StatusMultiStatus, response.Code)
-	require.Contains(t, response.Body.String(), "already has an action")
-	require.Len(t, tracer.attached, 1)
-	require.Equal(t, "api/a", m.ListActions(nil)[0].Rule)
+func TestActionConflictKeepsAttachedRule(t *testing.T) {
+	for _, ids := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		holder, other := ids[0], ids[1]
+		t.Run(holder+" is attached", func(t *testing.T) {
+			m, tracer, now := actionManager(t)
+			require.Equal(t, http.StatusOK, putRule(m, holder, actionRule).Code)
+			response := putRule(m, other, strings.Replace(actionRule, `"10m"`, `"30m"`, 1))
+			require.Equal(t, http.StatusMultiStatus, response.Code)
+			require.Contains(t, response.Body.String(), "already has an action")
+			require.Len(t, tracer.attached, 1)
+			require.False(t, tracer.attached[0].closed)
+			require.Equal(t, "api/"+holder, m.ListActions(nil)[0].Rule)
+
+			*now = now.Add(11 * time.Minute)
+			m.RefreshMatches()
+			require.True(t, tracer.attached[0].closed)
+			require.Equal(t, "api/"+other, m.ListActions(nil)[0].Rule)
+		})
+	}
+}
+
+func TestActionMovesToOtherRuleWhenReleased(t *testing.T) {
+	m, _, _ := actionManager(t)
+	require.Equal(t, http.StatusOK, putRule(m, "b", actionRule).Code)
+	require.Equal(t, http.StatusMultiStatus, putRule(m, "a", actionRule).Code)
+	require.Equal(t, http.StatusOK, putRule(m, "b", strings.Replace(actionRule, "main.applyCoupon", "main.total", 1)).Code)
+
+	attached := m.ListActions(nil)
+	require.Len(t, attached, 2)
+	require.Equal(t, "api/a", attached[0].Rule)
+	require.Equal(t, "api/b", attached[1].Rule)
 }
 
 func TestActionErrors(t *testing.T) {

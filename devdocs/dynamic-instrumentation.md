@@ -437,6 +437,7 @@ service:
 
 `obi_process_ctx` links samples to spans, dynamic ones included. In containers, mount the
 host's `/sys/fs/bpf` into both OBI and the profiler, and run both in the host's PID namespace.
+The profiler also needs the host's `/sys/kernel/tracing`, and exits at startup without it.
 
 `GET /v1/dynamic-instrumentation/profile` returns the sampled stacks of the processes that
 `service` selects. In the answer of `/calls`, `cpu_ns` is the time that a call of a Go function

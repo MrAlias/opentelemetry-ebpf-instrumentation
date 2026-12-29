@@ -10,6 +10,18 @@ function profiledNames({ symbol, group, name }, language) {
 }
 
 /**
+ * Turns the profiler's name of a .NET method into the one that OBI lists. The profiler
+ * reports the methods that the compiler generated for async methods and local functions.
+ */
+function dotnetName(name) {
+  return name
+    .replace(/`\d+/g, "")
+    .replaceAll("/", "+")
+    .replace(/\+<(.+)>d(__\d+)?\.MoveNext$/, ".$1")
+    .replace(/(\+<>c\w*)?\.<.+>g__(\w+)\|[\d_]+$/, ".$2");
+}
+
+/**
  * Merges the profiles of a service's processes, and finds the functions of the stacks
  * among the ones that OBI lists. Returns null when no profiler sends samples.
  */
@@ -18,9 +30,11 @@ export function readProfile(processes, functions, language) {
   const known = new Map();
   for (const item of functions) for (const name of profiledNames(item, language)) known.set(name, item);
   const stacks = processes.flatMap((process) => {
-    const names = process.functions.map(({ name, file = "" }) => ({
-      name, file, item: known.get(name) || known.get(`${file}|${name.split(".").pop()}`) || null,
-    }));
+    const names = process.functions.map((frame) => {
+      const { file = "" } = frame;
+      const name = language === "dotnet" ? dotnetName(frame.name) : frame.name;
+      return { name, file, item: known.get(name) || known.get(`${file}|${name.split(".").pop()}`) || null };
+    });
     return process.stacks.map(({ frames, samples }) => ({ time: samples * process.period_ns, frames: frames.map((index) => names[index]) }));
   });
   const total = processes.reduce((sum, process) => sum + process.samples * process.period_ns, 0);

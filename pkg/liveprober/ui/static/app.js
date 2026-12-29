@@ -742,11 +742,13 @@ function drawTitle() {
   const { symbol, signature } = state;
   const language = selectedService()?.language || "";
   const { group, name } = model.splitSymbol(symbol, language);
+  // OBI reports no arguments when it cannot tell them, such as for overloaded methods.
+  const known = signature && (signature.args.length || signature.results.length || !signature.action_error);
   const list = (values) => values.map((value) => [value.parameter, value.type].filter(Boolean).join(" ")).join(", ");
   render(byId("title"),
     el("p", { class: "muted" }, [group, signature?.source].filter(Boolean).join(" · ")),
     el("h1", {}, el("code", {}, name)),
-    signature && el("p", { class: "signature" }, el("code", {}, `(${list(signature.args)})${signature.results.length ? ` returns ${list(signature.results)}` : ""}`)));
+    known && el("p", { class: "signature" }, el("code", {}, `(${list(signature.args)})${signature.results.length ? ` returns ${list(signature.results)}` : ""}`)));
 }
 
 const valueName = (name) => {

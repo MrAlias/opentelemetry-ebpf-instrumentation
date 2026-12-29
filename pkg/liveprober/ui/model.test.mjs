@@ -210,3 +210,24 @@ test("spans of functions with the same name get distinct names", () => {
   assert.deepEqual(model.spansFor(functions).map((span) => span.name), ["shop/a.New", "shop/b.New", "run"]);
   assert.equal(model.spansFor(functions)[1].on.function_span, "shop/b.New");
 });
+
+test("profiled .NET methods are found by the names that OBI lists", () => {
+  const names = {
+    "Shop.Checkout.Total": "Shop.Checkout.Total",
+    "Shop.Checkout/Rules.Pick": "Shop.Checkout+Rules.Pick",
+    "Shop.Repository`1.Find": "Shop.Repository.Find",
+    "Shop.Coupons/<Later>d__0.MoveNext": "Shop.Coupons.Later",
+    "Program.<<Main>$>g__Total|0_0": "Program.Total",
+    "Program/<>c__DisplayClass0_0.<<Main>$>g__Total|1": "Program.Total",
+    "Program/<<<Main>$>g__Load|0_1>d.MoveNext": "Program.Load",
+  };
+  for (const [profiled, symbol] of Object.entries(names)) {
+    const item = { symbol, ...model.splitSymbol(symbol, "dotnet"), own: model.isOwnCode(symbol, "dotnet", "") };
+    const read = profile.readProfile([{
+      period_ns: 1, samples: 1, since: "2026-01-01T00:00:00Z", until: "2026-01-01T00:00:01Z",
+      functions: [{ name: profiled, file: "shop.dll" }], stacks: [{ frames: [0], samples: 1 }],
+    }], [item], "dotnet");
+    assert.equal(profile.rankCPU(read, false)[0].symbol, symbol, profiled);
+  }
+  assert.equal(model.isOwnCode("Newtonsoft.Json.JsonConvert.SerializeObject", "dotnet", ""), false);
+});

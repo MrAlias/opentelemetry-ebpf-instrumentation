@@ -121,6 +121,14 @@ const javaLibraries = [
   "org.eclipse.", "org.hibernate.", "org.jboss.", "org.slf4j.", "org.springframework.", "okhttp3.", "okio.",
 ];
 
+/** OBI itself leaves out the assemblies of .NET, but their namespaces can also be in other libraries. */
+const dotnetLibraries = [
+  "Amazon.", "Autofac.", "AutoMapper.", "Azure.", "Castle.", "Confluent.", "Dapper.", "FluentValidation.", "Google.",
+  "Grpc.", "Hangfire.", "Humanizer.", "log4net.", "MassTransit.", "MediatR.", "Microsoft.", "MongoDB.", "MySql.",
+  "MySqlConnector.", "Newtonsoft.", "NLog.", "Npgsql.", "OpenTelemetry.", "Polly.", "Quartz.", "RabbitMQ.", "Serilog.",
+  "StackExchange.", "Swashbuckle.", "System.",
+];
+
 /** Guesses whether a function belongs to the service itself and not to a library or the runtime. */
 export function isOwnCode(symbol, language, module) {
   switch (language) {
@@ -131,6 +139,8 @@ export function isOwnCode(symbol, language, module) {
     }
     case "java":
       return !javaLibraries.some((prefix) => symbol.startsWith(prefix));
+    case "dotnet":
+      return !dotnetLibraries.some((prefix) => symbol.startsWith(prefix));
     case "nodejs":
       return !symbol.startsWith("node:") && !symbol.includes("/node_modules/") && !symbol.includes("/internal/");
     default:

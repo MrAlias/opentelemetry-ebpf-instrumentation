@@ -84,7 +84,7 @@ int main(int argc, char **argv) { return quote(argc); }
 func TestReadableNames(t *testing.T) {
 	names := readableNames([]string{
 		"_RNvNtCslr51Ah69qsD_5fraud7scoring10risk_score", "_ZN5fraud5serve17h0123456789abcdefE",
-		"_ZN4shop5quoteEi", "_ZN4shop5quoteEl", "_ZN4shop3taxEl", "main",
+		"_ZN4shop5quoteEi", "_ZN4shop5quoteEl", "_ZN4shop3taxEl", "_ZN4shop3taxEl.cold", "main",
 	})
 	require.Equal(t, map[string]string{
 		"_RNvNtCslr51Ah69qsD_5fraud7scoring10risk_score": "fraud::scoring::risk_score",
@@ -92,5 +92,6 @@ func TestReadableNames(t *testing.T) {
 		"_ZN4shop5quoteEi":                               "shop::quote(int)",
 		"_ZN4shop5quoteEl":                               "shop::quote(long)",
 		"_ZN4shop3taxEl":                                 "shop::tax",
+		"_ZN4shop3taxEl.cold":                            "shop::tax.cold",
 	}, names)
 }

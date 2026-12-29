@@ -85,6 +85,8 @@ func readableNames(symbols []string) map[string]string {
 	uses := map[string]int{}
 	for _, symbol := range symbols {
 		if name, err := demangle.ToString(symbol, demangle.NoParams, demangle.NoClones); err == nil && name != symbol {
+			// The suffix tells a split part from the function that it belongs to.
+			name += splitPartPattern.FindString(symbol)
 			names[symbol] = name
 			uses[name]++
 		}

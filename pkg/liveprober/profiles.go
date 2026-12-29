@@ -80,12 +80,15 @@ type profileBatch struct {
 type profileStore struct {
 	mu      sync.Mutex
 	batches []*profileBatch
+	// received is the time of the last export, even if it had no samples of the observed processes.
+	received time.Time
 }
 
 func (s *profileStore) add(batches []*profileBatch, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked(now)
+	s.received = now
 	s.batches = append(s.batches, batches...)
 }
 
@@ -97,6 +100,13 @@ func (s *profileStore) remove(pid int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.batches = slices.DeleteFunc(s.batches, func(b *profileBatch) bool { return b.pid == pid })
+}
+
+// active tells whether a profiler has sent data recently.
+func (s *profileStore) active(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.received.IsZero() && now.Sub(s.received) <= profileRetention
 }
 
 // of returns the retained batches of a process. Batches do not change once they are stored.
@@ -245,6 +255,14 @@ func (m *Manager) ListProfiles(criteria services.GlobDefinitionCriteria) []CPUPr
 		}
 	}
 	return profiles
+}
+
+// ProfilerActive tells an idle process from a missing profiler, as neither has samples.
+func (m *Manager) ProfilerActive() bool {
+	m.mu.Lock()
+	now := m.now()
+	m.mu.Unlock()
+	return m.profiles.active(now)
 }
 
 func mergeProfiles(pid int, batches []*profileBatch) CPUProfile {

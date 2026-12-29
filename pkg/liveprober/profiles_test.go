@@ -101,7 +101,8 @@ func TestProfilesOverHTTP(t *testing.T) {
 	postProfiles(t, m, testProfiles(999, now, testSample{stack: []string{"other"}, samples: 1}))
 
 	var got struct {
-		Processes []CPUProfile `json:"processes"`
+		Processes      []CPUProfile `json:"processes"`
+		ProfilerActive bool         `json:"profiler_active"`
 	}
 	getJSON(t, m, "/profile", &got)
 	require.Len(t, got.Processes, 1, "OBI does not observe the other process")
@@ -115,6 +116,12 @@ func TestProfilesOverHTTP(t *testing.T) {
 	now = now.Add(profileRetention + time.Second)
 	getJSON(t, m, "/profile", &got)
 	require.Empty(t, got.Processes)
+	require.False(t, got.ProfilerActive)
+
+	postProfiles(t, m, testProfiles(999, now, testSample{stack: []string{"other"}, samples: 1}))
+	getJSON(t, m, "/profile", &got)
+	require.Empty(t, got.Processes)
+	require.True(t, got.ProfilerActive, "the profiler runs, but the observed process is idle")
 }
 
 func TestCallsReportCPUTime(t *testing.T) {

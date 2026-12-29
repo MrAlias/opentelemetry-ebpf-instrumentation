@@ -452,7 +452,8 @@ host's `/sys/fs/bpf` into both OBI and the profiler, and run both in the host's 
 The profiler also needs the host's `/sys/kernel/tracing`, and exits at startup without it.
 
 `GET /v1/dynamic-instrumentation/profile` returns the sampled stacks of the processes that
-`service` selects. In the answer of `/calls`, `cpu_ns` is the time that a call of a Go function
+`service` selects. `profiler_active` tells whether a profiler sent data in the last 2 minutes,
+so that an idle process without samples is not taken for a missing profiler. In the answer of `/calls`, `cpu_ns` is the time that a call of a Go function
 spent on the CPU, without the time in other spans inside it.
 
 ## AI agents

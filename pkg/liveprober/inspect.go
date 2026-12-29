@@ -128,7 +128,7 @@ func (m *Manager) inspectionRoutes(mux *http.ServeMux) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"processes": m.ListProfiles(criteria)})
+		writeJSON(w, http.StatusOK, map[string]any{"processes": m.ListProfiles(criteria), "profiler_active": m.ProfilerActive()})
 	})
 	mux.HandleFunc("GET /v1/dynamic-instrumentation/signature", func(w http.ResponseWriter, r *http.Request) {
 		criteria, err := queryServiceCriteria(r)

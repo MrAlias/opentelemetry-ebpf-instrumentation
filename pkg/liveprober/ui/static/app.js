@@ -47,8 +47,9 @@ const state = {
   observed: null,
   calls: new Map(),
   callView: "recent",
-  /** What the selected service ran on the CPU, or null without a profiler. */
+  /** What the selected service ran on the CPU, or null without samples. */
   profile: null,
+  profilerActive: false,
   /** The last measurement of where a service's requests spend their time. */
   timing: null,
   /** The condition to fill in once the form of the opened function is there. */
@@ -139,6 +140,7 @@ async function loadProfile() {
     api.get(instance, "/profile", { service: model.pidSelector(processesOn(service, instance)) })
   ));
   if (state.service !== service.key || !state.functions) return;
+  state.profilerActive = answers.some(({ answer }) => answer.profiler_active);
   state.profile = profile.readProfile(answers.flatMap(({ answer }) => answer.processes || []), state.functions, service.language);
 }
 
@@ -689,7 +691,9 @@ function drawCPU() {
   byId("cpu").hidden = !service || Boolean(state.symbol) || state.adding || !state.functions?.length;
   if (byId("cpu").hidden) return;
   if (!state.profile) {
-    render(byId("cpu"), el("p", { class: "muted" }, "To also see what uses the CPU, run the OpenTelemetry eBPF profiler next to OBI and let it send its data there."));
+    render(byId("cpu"), el("p", { class: "muted" }, state.profilerActive
+      ? "The profiler has not seen this service on the CPU in the last 2 minutes."
+      : "To also see what uses the CPU, run the OpenTelemetry eBPF profiler next to OBI and let it send its data there."));
     return;
   }
   const ranked = profile.rankCPU(state.profile, state.libraries).filter((item) => item.share >= 0.005);

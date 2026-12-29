@@ -128,6 +128,7 @@ func (k *kubeCluster) obiConfig(namespaces []string) (string, error) {
 		// The API has no authentication, so it must stay on the pod's loopback interface.
 		"dynamic_instrumentation": yamlMap{
 			"enabled": true, "listen_address": fmt.Sprintf("127.0.0.1:%d", obiAPIPort), "allow_actions": k.cfg.AllowActions,
+			"interpreter_agents": k.cfg.InterpreterAgents,
 		},
 	})
 	return string(config), err

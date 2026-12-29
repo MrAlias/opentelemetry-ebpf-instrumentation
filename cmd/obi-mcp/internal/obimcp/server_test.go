@@ -310,6 +310,10 @@ func TestFunctionScope(t *testing.T) {
 		{"java", "org.springframework.web.Filter.doFilter", scopeDependency},
 		{"nodejs", "/app/node_modules/express/index.js:exports", scopeDependency},
 		{"nodejs", "/app/catalog.cjs:exports.find", scopeApplication},
+		{"cpp", "_ZNSt6vectorIiSaIiEE9push_backEOi", scopeRuntime},
+		{"cpp", "_ZN4shop11applyCouponEl", scopeApplication},
+		{"rust", "_ZN4core3fmt5write17h0123456789abcdefE", scopeRuntime},
+		{"python", "shop.apply_coupon", scopeApplication},
 	} {
 		require.Equal(t, test.scope, functionScope(test.language, test.symbol), test.symbol)
 	}

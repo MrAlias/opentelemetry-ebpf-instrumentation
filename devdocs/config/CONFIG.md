@@ -165,6 +165,7 @@ DiscoveryConfig for the discover.ProcessFinder pipeline
 |---|---|---|---|---|---|---|
 | `dynamic_instrumentation.allow_actions` | `boolean` | `OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ALLOW_ACTIONS` | `false` |  |  | Permits rules to change how instrumented processes execute. |
 | `dynamic_instrumentation.enabled` | `boolean` | `OTEL_EBPF_DYNAMIC_INSTRUMENTATION_ENABLED` | `false` |  |  |  |
+| `dynamic_instrumentation.interpreter_agents` | `boolean` | `OTEL_EBPF_DYNAMIC_INSTRUMENTATION_INTERPRETER_AGENTS` | `false` |  |  | Permits OBI to load an agent into running Python and Ruby processes, which actions on their functions need. |
 | `dynamic_instrumentation.listen_address` | `string` | `OTEL_EBPF_DYNAMIC_INSTRUMENTATION_LISTEN_ADDRESS` |  |  |  |  |
 | `dynamic_instrumentation.max_cached_binary_bytes` | `integer` |  | `8388608` |  |  |  |
 | `dynamic_instrumentation.max_probes` | `integer` |  | `1024` |  |  |  |

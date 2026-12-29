@@ -199,8 +199,8 @@ the named-function API above resolves addresses and return sites inside OBI.
 
 ## Actions
 
-An action changes how a function of a Go, C, C++, Rust, Java, or Node.js process executes,
-to contain a failure while a fix rolls out. It can skip the function or replace its arguments, optionally only for
+An action changes how a function of a Go, C, C++, Rust, Java, Node.js, Python, or Ruby process
+executes, to contain a failure while a fix rolls out. It can skip the function or replace its arguments, optionally only for
 calls whose arguments match. The process is not restarted or patched on disk, and
 removing the action restores the original behavior on the next call.
 
@@ -235,7 +235,7 @@ endpoint, then apply it again without `dry_run`.
 | `function` | Exact symbol. Globs are not expanded. |
 | `when` | Up to four conditions that must all hold: `equals`, `not_equals`, `greater_than`, or `less_than`. Strings support the first two and are limited to 64 bytes. |
 | `skip.returns` | Returns to the caller without running the function. Needs one value for each result: a boolean or integer, the name of an argument to pass through, or `zero`. |
-| `skip.error` | Makes the function fail with this message instead of returning. Only for Java and Node.js. |
+| `skip.error` | Makes the function fail with this message instead of returning. Not for Go, C, C++, and Rust. |
 | `set_args` | Runs the function with replaced arguments, using the same values. For example `{"arg0": "100"}` lowers a limit. |
 | `dry_run` | Counts matching calls without changing them. |
 | `ttl` | Time until the action stops, `1h` by default. Applying the rule again restarts it. |
@@ -331,7 +331,49 @@ For Node.js:
 - the limits of dynamic spans apply: only CommonJS exports can be changed, and callers that
   copied the function before the action was attached keep the original.
 
-To run the live tests on a supported kernel:
+### Python and Ruby actions
+
+OBI has no agent in these processes for spans, so it loads a small one the first time that you
+list the functions of a process or apply an action to it. This has its own switch, because OBI
+stops a thread of the process with `ptrace` for a moment to do so:
+
+```yaml
+dynamic_instrumentation:
+  allow_actions: true
+  interpreter_agents: true
+```
+
+It requires CPython 3.8 or CRuby 3.0 or newer, amd64, and `CAP_SYS_PTRACE`. Any kernel that OBI
+supports works. The agent only listens on a Unix socket in the network namespace of the process,
+and stays there until the process exits. As for Java and Node.js, an action stops 30 seconds after
+OBI last renewed it.
+
+- Functions are named `package.module.function` and `package.module.Class.method` in Python, with
+  `__main__` for the script, and `Shop::Cart#method` or `Shop::Cart.method` in Ruby. The standard
+  library and functions written in C are excluded.
+- Constants are JSON, such as `7`, `null`, or `{"ok":true}`. Text that is not valid JSON is a
+  string, and `zero` is `None` or `nil`. A condition or a replaced argument uses the type of the
+  argument that was passed. When the value does not fit that type, the call runs unchanged.
+- `skip.error` raises a `RuntimeError`.
+- In Python, arguments are numbered in the order of the parameters, and `self` is `arg0`. An action
+  changes the function below its decorators. Coroutines are supported, generators are not.
+- In Ruby, `arg0` is the first parameter, and keywords follow the positional ones. A default that
+  the caller did not pass matches no condition.
+- The agent starts when the main thread of Python, or any thread of Ruby, next runs code. Until
+  then requests fail with an error that says so, and OBI retries the actions of a rule. A simple
+  server without traffic starts it with the next request. A Python main thread that waits
+  forever, for example in `Thread.join`, never does.
+- Each process of a preforking server, such as Gunicorn or Puma, has its own agent.
+- Spans are not available for Python and Ruby functions, so the counters of a dry run are the way
+  to see which calls an action matches.
+
+The tests need root, and Python or Ruby:
+
+```sh
+sudo go test ./pkg/internal/interpreter
+```
+
+To run the live tests of native actions on a supported kernel:
 
 ```sh
 sudo go test -tags privileged_tests -run '^TestLiveAction' ./pkg/ebpf
@@ -391,6 +433,7 @@ input has no file to watch.
 | `watch_interval` | `1s` | Configuration polling interval. |
 | `request_timeout` | `10s` | Maximum wait for asynchronous discovery in an API response. |
 | `ttl` | `5m` | Expiry of incomplete span pairs and inherited goroutine context, not attached probes. |
+| `interpreter_agents` | `false` | Lets OBI load an agent into Python and Ruby processes for [actions](#python-and-ruby-actions). |
 | `max_probes` | `1024` | Maximum concurrently managed PID/function probes. |
 | `symbol_cache_entries` | `32` | Maximum executable identities in each tracer's LRU. |
 | `symbol_cache_bytes` | `67108864` | Total estimated symbol storage per tracer's LRU. |

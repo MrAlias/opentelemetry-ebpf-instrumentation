@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/obi/pkg/internal/ebpf/logenricher"
 	"go.opentelemetry.io/obi/pkg/internal/ebpf/tpinjector"
 	msgh "go.opentelemetry.io/obi/pkg/internal/helpers/msg"
+	"go.opentelemetry.io/obi/pkg/internal/interpreter"
 	javaagent "go.opentelemetry.io/obi/pkg/internal/java"
 	"go.opentelemetry.io/obi/pkg/internal/nodejs"
 	"go.opentelemetry.io/obi/pkg/kube"
@@ -95,6 +96,7 @@ func (pf *ProcessFinder) Start(ctx context.Context, opts ...ProcessFinderStartOp
 	var dynamic *liveprober.Manager
 	var javaDynamic *javaagent.DynamicRegistry
 	var nodeDynamic *nodejs.DynamicRegistry
+	var interpreterDynamic *interpreter.Registry
 	if pf.cfg.DynamicInstrumentation.IsEnabled() {
 		if startConfig.dynamicPIDSelector != nil {
 			return nil, errors.New("dynamic instrumentation rules cannot be combined with an embedding application's dynamic PID selector")
@@ -102,6 +104,7 @@ func (pf *ProcessFinder) Start(ctx context.Context, opts ...ProcessFinderStartOp
 		dynamic = liveprober.New()
 		javaDynamic = javaagent.NewDynamicRegistry(ctx, pf.cfg.DynamicInstrumentation, pf.ebpfEventContext)
 		nodeDynamic = nodejs.NewDynamicRegistry(ctx, pf.cfg.DynamicInstrumentation, pf.ebpfEventContext)
+		interpreterDynamic = interpreter.NewRegistry(ctx, pf.cfg.DynamicInstrumentation)
 		dynamic.Configure(pf.cfg.DynamicInstrumentation, ebpf.NewSymbolCache(pf.cfg.DynamicInstrumentation), pf.ctxInfo.Metrics)
 		pf.ebpfEventContext.ServiceMetadataUpdated = func(pid app.PID, service svc.Attrs) {
 			dynamic.SetService(int(pid), service)
@@ -197,6 +200,7 @@ func (pf *ProcessFinder) Start(ctx context.Context, opts ...ProcessFinderStartOp
 		DynamicInstrumentation: dynamic,
 		JavaDynamic:            javaDynamic,
 		NodeDynamic:            nodeDynamic,
+		InterpreterDynamic:     interpreterDynamic,
 
 		InputInstrumentables: storedExecutableTypes,
 		EbpfEventContext:     pf.ebpfEventContext,

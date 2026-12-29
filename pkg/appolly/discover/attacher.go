@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/obi/pkg/export/imetrics"
 	"go.opentelemetry.io/obi/pkg/internal/dotnet"
 	"go.opentelemetry.io/obi/pkg/internal/helpers/maps"
+	"go.opentelemetry.io/obi/pkg/internal/interpreter"
 	javaagent "go.opentelemetry.io/obi/pkg/internal/java"
 	"go.opentelemetry.io/obi/pkg/internal/nodejs"
 	"go.opentelemetry.io/obi/pkg/internal/transform/route/harvest"
@@ -91,6 +92,7 @@ type traceAttacher struct {
 	DynamicInstrumentation *liveprober.Manager
 	JavaDynamic            *javaagent.DynamicRegistry
 	NodeDynamic            *nodejs.DynamicRegistry
+	InterpreterDynamic     *interpreter.Registry
 
 	// processResourceDetector finds resources like the service.name, service.namespace and service.version,
 	// from the process binary or the process deployment directory.
@@ -207,6 +209,9 @@ func (ta *traceAttacher) attacherLoop(_ context.Context) (swarm.RunFunc, error) 
 								}
 								if instr.Obj.Type == svc.InstrumentableNodejs && ta.NodeDynamic != nil {
 									target = ta.NodeDynamic.Target(fi.Pid(), tracer)
+								}
+								if interpreter.Supports(instr.Obj.Type) && ta.InterpreterDynamic != nil {
+									target = ta.InterpreterDynamic.Target(fi.Pid(), instr.Obj.Type, tracer)
 								}
 								if err := ta.DynamicInstrumentation.RegisterTarget(int(fi.Pid()), fi.Ns(), target, fi.ServiceAttrs); err != nil {
 									ta.log.Warn("registering dynamic probe target", "pid", fi.Pid(), "error", err)
@@ -659,6 +664,9 @@ func (ta *traceAttacher) notifyProcessDeletion(ctx context.Context, ie *ebpf.Ins
 		}
 		if ta.NodeDynamic != nil {
 			ta.NodeDynamic.Remove(ie.FileInfo.Pid())
+		}
+		if ta.InterpreterDynamic != nil {
+			ta.InterpreterDynamic.Remove(ie.FileInfo.Pid())
 		}
 	}
 	ta.unregisterDynamicFileInfo(ie)

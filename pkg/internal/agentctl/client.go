@@ -62,10 +62,16 @@ func Exchange(ctx context.Context, pid app.PID, port uint32, token, session [16]
 	if port == 0 || port > 65535 {
 		return nil, errors.New("dynamic agent is not ready")
 	}
+	return ExchangeAt(ctx, pid, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), token, session, command)
+}
+
+// ExchangeAt sends a command to an agent that listens on an address in the network namespace
+// of the process.
+func ExchangeAt(ctx context.Context, pid app.PID, network, address string, token, session [16]byte, command Request) ([]string, error) {
 	var connection net.Conn
 	err := netns.WithNetNS(int(pid), func() error {
 		var err error
-		connection, err = (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+		connection, err = (&net.Dialer{}).DialContext(ctx, network, address)
 		return err
 	})
 	if err != nil {

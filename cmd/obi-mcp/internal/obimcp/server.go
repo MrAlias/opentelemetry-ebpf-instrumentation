@@ -36,20 +36,21 @@ const kubernetesInstructions = `
 
 The services run on Kubernetes, and one OBI pod per node observes the processes of that node.
 - Start with installation_status. It names the cluster you are connected to: make sure that it is the intended one.
-- If OBI is not installed and install_obi is available, tell the user which cluster and namespaces you will use, then call it. Poll installation_status until every node is ready.
+- If OBI is not installed and install_obi is available, tell the user which cluster and namespaces you will use, then call it. It waits until every node is ready. If that takes longer, call installation_status with wait_for ready.
 - Select services by the kubernetes values in list_services, such as k8s_namespace with k8s_deployment_name. Pod names and PIDs change on every rollout.
 - A rule covers the nodes that run the service when you create it. After a rollout or scale-up moves pods to other nodes, instrument again.
-- If you installed OBI only for this investigation, offer to run uninstall_obi at the end.`
+- If you installed OBI only for this investigation, offer to run uninstall_obi at the end. It is done when installed is false. If removing is true instead, call installation_status with wait_for removed.`
 
 const actionInstructions = `
 
 You can also contain a failure while a permanent fix is on its way, by changing how a function runs.
 1. Find the cause with spans first, and read the function's source when you have it. Check what its callers do with the values you would return. A skipped function also skips its side effects, such as writes or releasing a lock, and its callers can mistake it for a success. When can_fail is true and a caller is known to handle errors, skip.error is more honest than a made-up value. An error that nothing catches can crash the whole process, so check that first.
-2. describe_function for the argument names, types and number of results, then preview_action with the narrowest condition that covers the failing calls. It changes nothing. To try other conditions or values, call it again with the rule_id of that preview, which replaces it and counts from zero.
-3. After traffic, compare matched with calls in list_instrumentation.
-4. Before apply_action, tell the user what will change, for which calls, and what is lost, such as a discount that is not applied. Wait for their approval unless they have already told you to apply mitigations on your own.
-5. Measure the result with find_traces, with started_after set to the active_since of apply_action, and wait_for_traces. remove_instrumentation if it does not help.
-6. Finish with the permanent fix. An action only lasts until its time limit or until shortly after OBI stops, and does not reach pods on nodes that had none when it was created.`
+2. Look for a change that keeps the result that callers get now, before one that loses something. A fixed value is right for some calls even when no single value is right for all: when traces show that the function returned the same value every time for the same arguments, skip it for exactly those arguments and return that value. For example, if a shipping quote for arg0 DE and arg1 500 was 1290 in every trace, return 1290 when both match. Compare the arguments and results in several traces, and choose the combination that covers the most failing calls. It only helps that share of the calls, and becomes wrong if the result also depends on something else or changes later, so say so and keep the time limit short. Offer it to the user next to any broader change that loses something. When values are withheld, ask the user or read them from the source.
+3. describe_function for the argument names, types and number of results, then preview_action with the narrowest condition that covers the failing calls. It changes nothing. To try other conditions or values, call it again with the rule_id of that preview, which replaces it and counts from zero.
+4. After traffic, compare matched with calls in list_instrumentation.
+5. Before apply_action, tell the user what will change, for which calls, and what is lost, such as a discount that is not applied. Wait for their approval unless they have already told you to apply mitigations on your own.
+6. Measure the result with find_traces, with started_after set to the active_since of apply_action, and wait_for_traces. remove_instrumentation if it does not help.
+7. Finish with the permanent fix. An action only lasts until its time limit or until shortly after OBI stops, and does not reach pods on nodes that had none when it was created.`
 
 const troubleshootPrompt = `Troubleshoot this problem in a running service with OBI dynamic instrumentation: %s
 

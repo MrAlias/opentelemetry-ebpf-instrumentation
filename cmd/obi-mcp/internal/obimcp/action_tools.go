@@ -24,7 +24,7 @@ const (
 func (s *service) addActionTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "preview_action",
-		Description: "Prepare a mitigation for a function and count the calls it would change, without changing anything. Skip the function and return chosen values or fail with an error, or run it with replaced arguments. Call describe_function first for the names of the arguments, the results, and whether it can fail. A function can have one action at a time: pass rule_id to change an earlier preview.",
+		Description: "Prepare a mitigation for a function and count the calls it would change, without changing anything. Skip the function and return chosen values or fail with an error, or run it with replaced arguments. When the function always returns the same value for certain arguments, prefer to match those arguments and return that value: callers then notice no difference. Call describe_function first for the names of the arguments, the results, and whether it can fail. A function can have one action at a time: pass rule_id to change an earlier preview.",
 		Annotations: &mcp.ToolAnnotations{Title: "Preview an action", DestructiveHint: new(false), OpenWorldHint: new(false)},
 	}, s.previewAction)
 	mcp.AddTool(server, &mcp.Tool{

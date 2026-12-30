@@ -276,6 +276,13 @@ func (k *kubeCluster) install(ctx context.Context, namespaces []string) error {
 	if err := k.checkOwnership(ctx, clusterScoped); err != nil {
 		return err
 	}
+	removing, _, err := k.removal(ctx)
+	if err != nil {
+		return err
+	}
+	if removing {
+		return fmt.Errorf("the previous OBI in namespace %s is still being deleted; call installation_status with wait_for %s first", k.cfg.Namespace, waitForRemoved)
+	}
 	for _, namespace := range namespaces {
 		if err := k.client.Get(ctx, client.ObjectKey{Name: namespace}, &corev1.Namespace{}); err != nil {
 			return fmt.Errorf("namespace %s: %w", namespace, err)

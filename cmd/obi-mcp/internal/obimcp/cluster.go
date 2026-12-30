@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -58,6 +59,8 @@ type kubeCluster struct {
 	selector labels.Selector
 	client   client.Client
 	dial     podDialFunc
+	// wait limits how long a tool waits for OBI to be installed or removed.
+	wait time.Duration
 
 	mu   sync.Mutex
 	http map[types.UID]*http.Client
@@ -95,7 +98,7 @@ func newCluster(cfg KubernetesConfig, contextName string, kubeClient client.Clie
 		return nil, fmt.Errorf("OBI pod selector: %w", err)
 	}
 	return &kubeCluster{
-		cfg: cfg, context: contextName, selector: selector, client: kubeClient, dial: dial,
+		cfg: cfg, context: contextName, selector: selector, client: kubeClient, dial: dial, wait: maxToolWait,
 		http: map[types.UID]*http.Client{},
 	}, nil
 }

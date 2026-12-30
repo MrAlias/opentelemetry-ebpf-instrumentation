@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,12 @@ func namespace(name string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 }
 
+func clusterNamespace() *corev1.Namespace {
+	owned := namespace(defaultOBINamespace)
+	owned.Labels = map[string]string{managedByLabel: managedByValue}
+	return owned
+}
+
 func runningPod(name, app, node string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: defaultOBINamespace, UID: types.UID(name), Labels: ownedLabels(app)},
@@ -48,6 +55,7 @@ func startCluster(t *testing.T, cfg KubernetesConfig, servers map[string]*httpte
 	}
 	cluster, err := newCluster(cfg, "test", kubeClient, dial)
 	require.NoError(t, err)
+	cluster.wait = 0
 	return cluster, connectSession(t, (&service{obi: cluster, cluster: cluster}).server())
 }
 
@@ -92,6 +100,71 @@ func TestStatusWaitsForTheOBIAPI(t *testing.T) {
 	require.True(t, status.Nodes[0].Ready)
 	require.False(t, status.Nodes[1].Ready)
 	require.Contains(t, status.Nodes[1].Problem, "OBI does not answer yet")
+}
+
+func TestStatusShowsRemoval(t *testing.T) {
+	_, obi := startOBI(t)
+	leaving := clusterNamespace()
+	leaving.Finalizers = []string{"test/hold"}
+	leaving.Status.Conditions = []corev1.NamespaceCondition{
+		{Type: corev1.NamespaceContentRemaining, Status: corev1.ConditionTrue, Message: "pods. has 1 resource instances"},
+		{Type: corev1.NamespaceDeletionContentFailure, Status: corev1.ConditionFalse, Message: "All content successfully deleted"},
+	}
+	cluster, session := startCluster(t, KubernetesConfig{OBIImage: testImage}, map[string]*httptest.Server{"obi-a": obi},
+		leaving, namespace("shop"), runningPod("obi-a", obiName, "node-a"), runningPod("tempo-a", tempoName, "node-a"))
+	require.True(t, callToolOK[installationStatus](t, session, "installation_status", nil).Ready)
+
+	removed := callToolOK[uninstallOutput](t, session, "uninstall_obi", nil).Status
+	require.True(t, removed.Installed)
+	require.True(t, removed.Removing)
+	require.False(t, removed.Ready, "pods that still run are about to stop")
+	require.Equal(t, "pods. has 1 resource instances", removed.Remaining)
+	require.Contains(t, removed.NextStep, "wait_for removed")
+
+	refused := callTool(t, session, "install_obi", map[string]any{"namespaces": []string{"shop"}})
+	require.True(t, refused.IsError)
+	require.Contains(t, resultText(refused), "still being deleted")
+
+	for _, name := range []string{"obi-a", "tempo-a"} {
+		require.NoError(t, cluster.client.Delete(t.Context(), runningPod(name, obiName, "")))
+	}
+	cluster.wait = time.Minute
+	go func() {
+		time.Sleep(statusWaitInterval / 2)
+		var current corev1.Namespace
+		if cluster.client.Get(t.Context(), client.ObjectKeyFromObject(leaving), &current) == nil {
+			current.Finalizers = nil
+			_ = cluster.client.Update(t.Context(), &current)
+		}
+	}()
+	gone := callToolOK[installationStatus](t, session, "installation_status", map[string]any{"wait_for": waitForRemoved})
+	require.False(t, gone.Installed)
+	require.False(t, gone.Removing)
+}
+
+func TestWaitReturnsWhenNothingIsUnderWay(t *testing.T) {
+	cluster, session := startCluster(t, KubernetesConfig{}, nil)
+	cluster.wait = time.Minute
+	for _, waitFor := range []string{waitForReady, waitForRemoved} {
+		status := callToolOK[installationStatus](t, session, "installation_status", map[string]any{"wait_for": waitFor})
+		require.False(t, status.Installed)
+	}
+	require.True(t, callTool(t, session, "installation_status", map[string]any{"wait_for": "lunch"}).IsError)
+}
+
+func TestRolloutFindsOldPods(t *testing.T) {
+	set := appsv1.DaemonSet{Status: appsv1.DaemonSetStatus{DesiredNumberScheduled: 2, UpdatedNumberScheduled: 2}}
+	wanted, updating := rollout([]appsv1.DaemonSet{set})
+	require.Equal(t, int32(2), wanted)
+	require.False(t, updating)
+
+	set.Status.UpdatedNumberScheduled = 1
+	_, updating = rollout([]appsv1.DaemonSet{set})
+	require.True(t, updating)
+
+	set.Spec.UpdateStrategy.Type = appsv1.OnDeleteDaemonSetStrategyType
+	_, updating = rollout([]appsv1.DaemonSet{set})
+	require.False(t, updating, "Kubernetes does not replace these pods on its own")
 }
 
 func TestClusterForgetsReplacedPods(t *testing.T) {
@@ -158,8 +231,8 @@ func TestInstallAndUninstall(t *testing.T) {
 	require.Equal(t, []map[string]string{{"k8s_namespace": "billing"}, {"k8s_namespace": "shop"}}, parsed.Discovery.Instrument)
 	require.True(t, strings.HasPrefix(parsed.Dynamic.Address, "127.0.0.1:"), "the API must stay on loopback")
 
-	result := callTool(t, session, "uninstall_obi", nil)
-	require.False(t, result.IsError, resultText(result))
+	removed := callToolOK[uninstallOutput](t, session, "uninstall_obi", nil)
+	require.False(t, removed.Status.Removing)
 	for _, object := range cluster.clusterScopedObjects() {
 		err := cluster.client.Get(t.Context(), client.ObjectKeyFromObject(object), object)
 		require.True(t, apierrors.IsNotFound(err), describeObject(object))

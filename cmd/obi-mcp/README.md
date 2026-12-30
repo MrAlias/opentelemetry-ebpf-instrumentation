@@ -92,9 +92,10 @@ claude mcp add obi -- "$PWD/bin/obi-mcp" -kubernetes \
 - A temporary Tempo that loses its traces when its pod stops. With `-otlp-endpoint`,
   set `-tempo-url` to read the traces from your own Tempo instead.
 
-`uninstall_obi` removes all of it. Your kubeconfig user needs to be able to create
-those objects, and to use `pods/portforward` in that namespace. To use an OBI that is
-already installed, set `-obi-namespace` and `-obi-selector`, and have it listen on port
+`uninstall_obi` removes all of it, which can take a minute or two. Both tools wait for the
+result, and `installation_status` can keep waiting when it takes longer. Your kubeconfig
+user needs to be able to create those objects, and to use `pods/portforward` in that
+namespace. To use an OBI that is already installed, set `-obi-namespace` and `-obi-selector`, and have it listen on port
 8089. Its API can listen on `127.0.0.1` only.
 
 ## Web interface
@@ -139,7 +140,7 @@ On Kubernetes:
 
 | Tool | Purpose |
 | --- | --- |
-| `installation_status` | The connected cluster and the state of OBI on each node. |
+| `installation_status` | The connected cluster and the state of OBI on each node, or wait for a change. |
 | `install_obi` | Install OBI for the given namespaces. Needs `-obi-image`. |
 | `uninstall_obi` | Remove what `install_obi` created. Needs `-obi-image`. |
 

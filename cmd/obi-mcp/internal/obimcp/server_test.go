@@ -300,26 +300,27 @@ func TestSearchReturnsNewestTracesFirst(t *testing.T) {
 	require.Equal(t, "old", traces[1].TraceID)
 }
 
-func TestWaitForTraces(t *testing.T) {
-	searches := 0
-	search := func() ([]TraceSummary, error) {
-		searches++
-		return make([]TraceSummary, searches), nil
+func TestPoll(t *testing.T) {
+	attempts := 0
+	until := func(wanted int) func() (int, bool, error) {
+		attempts = 0
+		return func() (int, bool, error) {
+			attempts++
+			return attempts, attempts >= wanted, nil
+		}
 	}
-	traces, err := waitForTraces(t.Context(), 3, time.Minute, time.Millisecond, search)
+	value, err := poll(t.Context(), time.Minute, time.Millisecond, until(3))
 	require.NoError(t, err)
-	require.Len(t, traces, 3)
+	require.Equal(t, 3, value)
 
-	searches = 0
-	traces, err = waitForTraces(t.Context(), 0, time.Minute, time.Hour, search)
+	value, err = poll(t.Context(), 20*time.Millisecond, 10*time.Millisecond, until(1000))
 	require.NoError(t, err)
-	require.Len(t, traces, 1, "a search that does not wait runs once")
+	require.Positive(t, value)
+	require.Less(t, value, 1000)
 
-	searches = 0
-	traces, err = waitForTraces(t.Context(), 1000, 20*time.Millisecond, 10*time.Millisecond, search)
+	value, err = poll(t.Context(), 0, time.Hour, until(1000))
 	require.NoError(t, err)
-	require.NotEmpty(t, traces)
-	require.Less(t, len(traces), 1000)
+	require.Equal(t, 1, value, "without time to wait, there is one attempt")
 }
 
 func TestTraceWindow(t *testing.T) {

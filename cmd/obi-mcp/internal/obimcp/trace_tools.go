@@ -22,8 +22,6 @@ const (
 	defaultSpanLimit    = 100
 	maxSpanLimit        = 500
 
-	// Many MCP clients give up on a tool call after 60 seconds.
-	maxTraceWait      = 50 * time.Second
 	traceWaitInterval = 3 * time.Second
 
 	rareValueNote = " An argument value looks slow in %s, but too few calls had it to be sure. After more traffic, call again with a higher max_traces, at most 50, and without min_request_ms."
@@ -106,30 +104,15 @@ func (s *service) searchTraces(ctx context.Context, traceQL string, window *trac
 	}
 	query := searchQuery{traceQL: traceQL, start: start, limit: boundedDefault(limit, defaultTraceLimit, maxTraceLimit)}
 	wanted := min(window.WaitForTraces, query.limit)
-	traces, err := waitForTraces(ctx, wanted, maxTraceWait, traceWaitInterval, func() ([]TraceSummary, error) {
-		return s.tempo.search(ctx, query)
+	traces, err := poll(ctx, maxToolWait, traceWaitInterval, func() ([]TraceSummary, bool, error) {
+		found, err := s.tempo.search(ctx, query)
+		return found, len(found) >= wanted, err
 	})
 	if err != nil || len(traces) >= wanted {
 		return traces, "", err
 	}
-	note := fmt.Sprintf("Only %d of %d traces were searchable after waiting %s. Call again with the same arguments, unless the service had no matching traffic.", len(traces), wanted, maxTraceWait)
+	note := fmt.Sprintf("Only %d of %d traces were searchable after waiting %s. Call again with the same arguments, unless the service had no matching traffic.", len(traces), wanted, maxToolWait)
 	return traces, note, nil
-}
-
-// waitForTraces repeats the search until it finds enough traces or the time is up.
-func waitForTraces(ctx context.Context, wanted int, limit, interval time.Duration, search func() ([]TraceSummary, error)) ([]TraceSummary, error) {
-	deadline := time.Now().Add(limit)
-	for {
-		traces, err := search()
-		if err != nil || len(traces) >= wanted || time.Now().Add(interval).After(deadline) {
-			return traces, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(interval):
-		}
-	}
 }
 
 func (s *service) findTraces(ctx context.Context, _ *mcp.CallToolRequest, input findTracesInput) (*mcp.CallToolResult, findTracesOutput, error) {

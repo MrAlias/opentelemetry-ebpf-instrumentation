@@ -175,7 +175,12 @@ static __always_inline int custom_span_str_from_spec(
                  &slen, sizeof(slen), (const void *)(ptr + arg->val_off + 8)))) {
             return err;
         }
-        if (!sdata || slen == 0) {
+        if (slen == 0) {
+            ((unsigned char *)dst)[0] = 0;
+            *out_len = 1;
+            return 0;
+        }
+        if (!sdata) {
             return 0;
         }
         const u32 n = slen >= dst_max ? dst_max - 1 : (u32)slen;

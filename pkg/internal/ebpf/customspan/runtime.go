@@ -62,6 +62,11 @@ func (r *Runtime) Register(span *config.CustomSpanSpec, cookie uint64, id string
 	r.registry.Register(def)
 }
 
+// SetSlots tells which values the events of a probe carry.
+func (r *Runtime) SetSlots(cookie uint64, slots []obiebpf.AutoAttrSlot) {
+	r.registry.SetAutoSlots(cookie, slots)
+}
+
 func (r *Runtime) Remove(cookie uint64) {
 	if r != nil {
 		r.registry.Remove(cookie)

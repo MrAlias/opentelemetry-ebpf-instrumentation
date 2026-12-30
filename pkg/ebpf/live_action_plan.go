@@ -40,6 +40,12 @@ type registerValue struct {
 	rejectsZero bool
 	// zero overrides what is written for a zero value.
 	zero []uint64
+	// text tells how spans read a string, which includes strings that actions cannot use.
+	text textEncoding
+	// textOffset is where the header starts that text refers to.
+	textOffset uint64
+	// mutableText marks a char* that is not const, which is often a buffer to fill.
+	mutableText bool
 }
 
 // actionSignature maps the arguments and results of a function to registers.

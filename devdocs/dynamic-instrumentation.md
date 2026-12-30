@@ -661,6 +661,32 @@ Native/Go dynamic attachments require Linux amd64 or arm64 and attach-cookie sup
 (normally kernel 5.15 or newer). An unsupported kernel reports an attachment error;
 OBI's existing instrumentation retains its original kernel requirements.
 
+## C, C++, and Rust values
+
+Spans carry the arguments and results as `arg0`, `return0`, and so on, like those of Go, when the
+executable or its [separate debug file](#api) has debug information (`-g`, or `debug = true` in the
+Cargo profile). Without it, or with more than 128 MB of it, spans show only the timing. Values can
+include sensitive application data, so scope rules accordingly.
+
+| Recorded | Not recorded |
+| --- | --- |
+| Integers, booleans, and C and C++ enums, as numbers | Floating-point numbers |
+| `const char*`, up to the first NUL | `char*` arguments that are not const, which are often buffers to fill |
+| `std::string` and `std::string_view` of libstdc++ | Strings of libc++ |
+| `&str`, `String`, and `&String` | `Option`, `Result`, `char`, and enums of Rust, and a returned `String` |
+| | Other pointers, structs, and objects |
+
+Strings are cut after 127 bytes. A C++ function that returns a `std::string` has no `return0` on
+arm64. Values are also missing when they are passed on the stack, when they follow a small struct,
+and when the compiler changed how the function receives its arguments. The names of such functions
+often end in `.constprop.0` or `.isra.0`.
+
+The live test needs root, and the compilers of the languages to test:
+
+```sh
+sudo go test -tags privileged_tests -run '^TestNativeDynamicSpanValues$' ./pkg/internal/ebpf/generictracer
+```
+
 ## Java methods and values
 
 Enable `javaagent.enabled` and `dynamic_instrumentation` at OBI startup. OBI loads

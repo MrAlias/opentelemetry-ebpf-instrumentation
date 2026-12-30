@@ -53,6 +53,13 @@ pub fn audit(count: &mut u32, by: u32) {
     *count += black_box(by);
 }
 
+#[inline(never)]
+#[allow(clippy::ptr_arg)]
+pub fn suffix(text: &String, size: usize) -> String {
+    let start = black_box(text).len().saturating_sub(black_box(size));
+    text[start..].to_string()
+}
+
 fn main() {
     println!("READY");
     let names = vec!["first".to_string(), "second".to_string()];
@@ -62,6 +69,7 @@ fn main() {
         let mut count = 0;
         // Values that the compiler knows would let it remove the arguments.
         audit(&mut count, black_box(5));
+        black_box(suffix(&code, black_box(2)));
         println!(
             "RESULT discount={} find={:?} label={:?} parse={:?} choose={},{} audit={}",
             cart.discount(&code, black_box(10)),

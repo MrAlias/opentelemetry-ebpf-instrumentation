@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"sync"
 
@@ -25,6 +26,7 @@ import (
 // ebpf avoids making the shared instrumenter depend on a concrete tracer.
 type liveSpanProgram interface {
 	LiveSpanDescriptors(*config.CustomSpanSpec, uint64) []*ebpfcommon.USDTProbeDesc
+	SetLiveSpanSlots(uint64, []AutoAttrSlot)
 	RegisterLiveSpan(*config.CustomSpanSpec, uint64, string, uint64)
 	RemoveFailedLiveSpan(uint64)
 	LiveSpanInvocationMap() *ebpf.Map
@@ -76,14 +78,14 @@ func (pt *ProcessTracer) AttachLiveSpan(pid app.PID, ns uint32, span *config.Cus
 	if !ebpfcommon.HasAttachCookie() {
 		return nil, errors.New("live probes require uprobe attach-cookie support")
 	}
-	var runtime liveSpanProgram
+	var program liveSpanProgram
 	for _, p := range pt.Programs {
 		if r, ok := p.(liveSpanProgram); ok {
-			runtime = r
+			program = r
 			break
 		}
 	}
-	if runtime == nil {
+	if program == nil {
 		return nil, errors.New("live custom_span tracer is not loaded for this process")
 	}
 	if span == nil {
@@ -117,7 +119,7 @@ func (pt *ProcessTracer) AttachLiveSpan(pid app.PID, ns uint32, span *config.Cus
 		return nil, fmt.Errorf("open target for uprobe: %w", err)
 	}
 
-	invocations := runtime.LiveSpanInvocationMap()
+	invocations := program.LiveSpanInvocationMap()
 	if err := invocations.Update(cookie, uint64(0), ebpf.UpdateNoExist); err != nil {
 		return nil, fmt.Errorf("initialize dynamic probe counter: %w", err)
 	}
@@ -128,23 +130,23 @@ func (pt *ProcessTracer) AttachLiveSpan(pid app.PID, ns uint32, span *config.Cus
 		}
 	}()
 
-	probes := runtime.LiveSpanDescriptors(span, cookie)
+	probes := program.LiveSpanDescriptors(span, cookie)
 	for _, probe := range probes {
 		probe.Dynamic = true
 		probe.Required = true
 	}
 	if !span.IsAnyFunction() {
-		runtime.RegisterLiveSpan(span, cookie, id, generation)
+		program.RegisterLiveSpan(span, cookie, id, generation)
 		closers, err := (&instrumenter{}).usdtProbesAutoDiscover(pid, ns, maps, probes)
 		if err != nil || len(closers) == 0 {
-			runtime.RemoveFailedLiveSpan(cookie)
+			program.RemoveFailedLiveSpan(cookie)
 			if err == nil {
 				err = errors.New("no USDT probes attached")
 			}
 			return nil, err
 		}
 		attached = true
-		return &liveSpanLinks{links: closers, invocations: invocations, cookie: cookie, cleanup: func() { runtime.RemoveFailedLiveSpan(cookie) }}, nil
+		return &liveSpanLinks{links: closers, invocations: invocations, cookie: cookie, cleanup: func() { program.RemoveFailedLiveSpan(cookie) }}, nil
 	}
 	probe := probes[0]
 	if _, offset := parsePreResolvedOffset(span.FunctionSymbol()); !offset {
@@ -157,20 +159,44 @@ func (pt *ProcessTracer) AttachLiveSpan(pid app.PID, ns uint32, span *config.Cus
 			return nil, fmt.Errorf("function %q not found", span.FunctionSymbol())
 		}
 		probe.FunctionAddress, probe.FunctionSize = location.address, location.size
+		if DetectFunctionLang(elfFile) != FunctionLangGo {
+			pt.captureNativeValues(program, probe, exePath, elfFile, location)
+		}
 	}
 
-	runtime.RegisterLiveSpan(span, cookie, id, generation)
+	program.RegisterLiveSpan(span, cookie, id, generation)
 	closers, err := (&instrumenter{}).instrumentUSDTProbe(exe, exePath, elfFile, pid, ns, maps, mappedPath, probe)
 	if err != nil {
-		runtime.RemoveFailedLiveSpan(cookie)
+		program.RemoveFailedLiveSpan(cookie)
 		return nil, err
 	}
 	if len(closers) == 0 {
-		runtime.RemoveFailedLiveSpan(cookie)
+		program.RemoveFailedLiveSpan(cookie)
 		return nil, errors.New("resolved live probe produced no uprobe link")
 	}
 	attached = true
-	return &liveSpanLinks{links: closers, invocations: invocations, cookie: cookie, cleanup: func() { runtime.RemoveFailedLiveSpan(cookie) }}, nil
+	return &liveSpanLinks{links: closers, invocations: invocations, cookie: cookie, cleanup: func() { program.RemoveFailedLiveSpan(cookie) }}, nil
+}
+
+// captureNativeValues adds the arguments and results to the span, unless the executable does not
+// tell where they are.
+func (pt *ProcessTracer) captureNativeValues(program liveSpanProgram, probe *ebpfcommon.USDTProbeDesc, exePath string, elfFile *elf.File, location functionLocation) {
+	auto, slots, err := pt.symbols.nativeSpanCapture(exePath, elfFile, probe.Function, location, runtime.GOARCH)
+	if err != nil {
+		pt.log.Debug("recording a function without its values", "function", probe.Function, "error", err)
+		return
+	}
+	probe.RewriteSpec = func(built any) (any, error) {
+		spec, ok := built.(obiUSDTSpec)
+		if !ok {
+			return nil, fmt.Errorf("expected obiUSDTSpec, got %T", built)
+		}
+		merged, slots := MergeManualOverAuto(auto, CompiledCustomSpanSpec{Spec: spec}, slots)
+		spec.Args, spec.ArgCount = merged.Spec.Args, merged.Spec.ArgCount
+		spec.ReturnArgs, spec.ReturnArgCount = merged.Spec.ReturnArgs, merged.Spec.ReturnArgCount
+		program.SetLiveSpanSlots(probe.Cookie, slots)
+		return spec, nil
+	}
 }
 
 func validateLiveOffset(elfFile *elf.File, target string) error {

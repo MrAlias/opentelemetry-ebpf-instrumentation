@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/obi/pkg/appolly/app/request"
 	"go.opentelemetry.io/obi/pkg/config"
 	obiebpf "go.opentelemetry.io/obi/pkg/ebpf"
+	"go.opentelemetry.io/obi/pkg/export/attributes"
 	"go.opentelemetry.io/obi/pkg/export/otel/idgen"
 )
 
@@ -427,7 +428,8 @@ func applyAttrs(def *CustomSpanDef, ev *CustomSpanRawEvent, out map[string]strin
 		kind := ev.ArgKind[i]
 		switch {
 		case slot.Type.IsString() && kind == uint8(obiebpf.CustomSpanArgStr):
-			out[slot.Name] = TrimNUL(ev.ArgStr[i][:], ev.ArgStrLen[i])
+			// A string can be cut in the middle of a character, or not be text at all.
+			out[slot.Name] = attributes.SanitizeUTF8(TrimNUL(ev.ArgStr[i][:], ev.ArgStrLen[i]))
 		case !slot.Type.IsString() && kind == uint8(obiebpf.CustomSpanArgInt):
 			// Empty Type (USDT int auto-derived) → format as unsigned u64.
 			signed := slot.Type.Signed()

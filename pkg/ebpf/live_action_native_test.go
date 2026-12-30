@@ -130,7 +130,7 @@ func TestNativeActionSignaturesC(t *testing.T) {
 func TestNativeActionSignaturesCpp(t *testing.T) {
 	forEachNativeFixture(t, cppCompilers, func(f *nativeFixture) {
 		f.requireSignature("4Cart8discount", "nilable 64 [3], string 64 [4], int 64 [9]", "int 64 [0]")
-		f.requireSignature("4Cart8describe", "nilable 64 [4], int 32 [9]", "opaque 256 []")
+		f.requireSignature("4Cart8describe", "nilable 64 [4], int 32 [9]", "opaque 256 [0]")
 	})
 }
 

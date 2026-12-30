@@ -91,8 +91,7 @@ To contain the slow coupon by hand:
 
 ### Try the other languages
 
-The same steps work on these services. Search for the function by the name in the table, because
-the C++ and Rust services list the longer names that the compiler gave to their functions.
+The same steps work on these services.
 
 | Service | Function | Slow when | A change to try |
 | --- | --- | --- | --- |
@@ -105,8 +104,7 @@ the C++ and Rust services list the longer names that the compiler gave to their 
 
 OBI loads an agent into the Python, Ruby, and .NET services for this, which `interpreter_agents: true`
 in [`obi-config.yaml`](obi-config.yaml) allows. The C, C++, and Rust services are built with debug
-information, from which OBI reads the arguments of their functions. Their spans show how long
-each call took but not its values, so click **Only some calls** and type the value from the table.
+information, from which OBI reads the arguments of their functions.
 
 ## Prove the existing API before using the UI
 

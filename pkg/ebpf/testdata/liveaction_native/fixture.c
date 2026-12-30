@@ -77,6 +77,11 @@ EXPORTED long keeps_register(long value, long other) {
     return value + other;
 }
 
+EXPORTED char *fill(char *buffer, const char *text) {
+    asm volatile("" : "+r"(text));
+    return strcpy(buffer, text);
+}
+
 int main(int argc, char **argv) {
     if (argc > 5) {
         fail(3);
@@ -92,6 +97,8 @@ int main(int argc, char **argv) {
         int fetched = fetch(5, 2.5, true, 200, MODE_B);
         const char *found = lookup(code, "none");
         notify(code);
+        char copy[sizeof(code)];
+        fill(copy, code);
         long tailed = tail(argc);
         printf("RESULT discount=%ld fetch=%d lookup=%s large=%ld,%ld struct=%ld ratio=%g tail=%ld executed=%d inlined=%ld kept=%ld\n",
                discounted, fetched, found ? found : "(null)", large.values[0], large.values[1],

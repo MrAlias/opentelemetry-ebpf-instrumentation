@@ -42,6 +42,7 @@ type SymbolCache struct {
 	mu                              sync.Mutex
 	entries                         *simplelru.LRU[symbolIdentity, cachedSymbols]
 	bytes, maxBytes, maxBinaryBytes int64
+	debugInfo                       nativeDebugInfoCache
 }
 
 func NewSymbolCache(cfg config.DynamicInstrumentationConfig) *SymbolCache {
@@ -52,6 +53,18 @@ func NewSymbolCache(cfg config.DynamicInstrumentationConfig) *SymbolCache {
 	return c
 }
 
+func executableIdentity(path string) (symbolIdentity, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return symbolIdentity{}, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return symbolIdentity{}, errors.New("executable identity unavailable")
+	}
+	return symbolIdentity{dev: stat.Dev, inode: stat.Ino, size: info.Size(), modified: info.ModTime().UnixNano()}, nil
+}
+
 func (c *SymbolCache) symbols(path string, ef *elf.File) (map[string]functionLocation, error) {
 	cached, err := c.load(path, ef)
 	return cached.functions, err
@@ -60,15 +73,10 @@ func (c *SymbolCache) symbols(path string, ef *elf.File) (map[string]functionLoc
 func (c *SymbolCache) load(path string, ef *elf.File) (cachedSymbols, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	info, err := os.Stat(path)
+	key, err := executableIdentity(path)
 	if err != nil {
 		return cachedSymbols{}, err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return cachedSymbols{}, errors.New("executable identity unavailable")
-	}
-	key := symbolIdentity{dev: stat.Dev, inode: stat.Ino, size: info.Size(), modified: info.ModTime().UnixNano()}
 	if c.entries != nil {
 		if cached, found := c.entries.Get(key); found {
 			return cached, nil

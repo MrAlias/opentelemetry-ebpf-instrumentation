@@ -16,6 +16,8 @@ const maxListed = 200;
 const maxCalls = 2000;
 const callWindow = 5 * 60 * 1000;
 const timingSeconds = 20;
+// A slow value can be rare.
+const maxTimingSeconds = 60;
 const timingInterval = 1000;
 const maxTimed = 100;
 /** Calls a second from which timing a function costs too much and shows too few whole requests. */
@@ -301,7 +303,7 @@ async function timeFunctions(service, functions) {
   const id = model.ruleID("time", service, "");
   const run = {
     service: service.key, phase: "attaching", view: "slow", recording: timing.createRecording(), requests: [], endsAt: 0,
-    failed: 0, busy: new Set(), error: "", cancelled: false,
+    extended: false, failed: 0, busy: new Set(), error: "", cancelled: false,
   };
   state.timing = run;
   draw();
@@ -311,7 +313,7 @@ async function timeFunctions(service, functions) {
     const outcomes = await Promise.allSettled(instances.map((instance) => api.putRule(instance, id, {
       service: model.pidSelector(processesOn(service, instance)),
       spans: spans.filter((span) => !run.busy.has(span.on.function_span)),
-    }, "2m")));
+    }, "3m")));
     const answers = outcomes.flatMap(({ value }) => value || []);
     if (!answers.length) throw outcomes[0]?.reason || new Error("The service is no longer running.");
     return answers;
@@ -322,8 +324,14 @@ async function timeFunctions(service, functions) {
     const timed = new Set(probes.filter((probe) => probe.status !== "error").map((probe) => probe.function));
     run.failed = new Set(probes.map((probe) => probe.function).filter((name) => !timed.has(name))).size;
     if (probes.length && probes.every((probe) => probe.status === "error")) throw new Error(probes[0].error);
-    Object.assign(run, { phase: "running", endsAt: Date.now() + timingSeconds * 1000 });
-    while (!run.cancelled && Date.now() < run.endsAt) {
+    const started = Date.now();
+    const latest = started + maxTimingSeconds * 1000;
+    Object.assign(run, { phase: "running", endsAt: started + timingSeconds * 1000 });
+    while (!run.cancelled) {
+      if (run.extended || Date.now() >= run.endsAt) {
+        if (Date.now() >= latest || !timing.needsMoreCalls(run.requests)) break;
+        Object.assign(run, { extended: true, endsAt: latest });
+      }
       await pause(timingInterval);
       // Without the update, the busy functions only stay timed until the end.
       if (await readTimedCalls(run, service)) await put().catch(() => {});
@@ -659,7 +667,7 @@ function drawTiming() {
   if (!run) {
     render(byId("timing"),
       el("h1", {}, "Where does the time go?"),
-      el("p", {}, `Not sure which function to look at? OBI can time them for ${timingSeconds} seconds and show where the slow requests spend their time. This adds spans to your traces while it runs.`),
+      el("p", {}, `Not sure which function to look at? OBI can time them for ${timingSeconds} seconds, or up to ${maxTimingSeconds} when slow calls are rare, and show where the slow requests spend their time. This adds spans to your traces while it runs.`),
       tooMany, start(`Time ${active.length ? "the " : ""}${plural(functions.length, "function")}${active.length ? " that worked or waited lately" : ""}`));
     return;
   }
@@ -667,7 +675,8 @@ function drawTiming() {
     render(byId("timing"),
       el("h1", {}, "Where does the time go?"),
       el("p", { role: "status" }, run.phase === "attaching" ? "Attaching to the functions…"
-        : `${run.cancelled || run.endsAt <= Date.now() ? "Finishing" : `${Math.ceil((run.endsAt - Date.now()) / 1000)} seconds left`}. ${plural(timing.servedRequests(run.requests).length, "request")} so far.`),
+        : `${run.cancelled || run.endsAt <= Date.now() ? "Finishing" : `${run.extended ? "Up to " : ""}${Math.ceil((run.endsAt - Date.now()) / 1000)} seconds left`}. ${plural(timing.servedRequests(run.requests).length, "request")} so far.`),
+      run.extended && el("p", { class: "muted" }, "One value looks slow, but too few calls had it to be sure. Timing continues until more of them arrive."),
       el("button", { type: "button", "data-focus": "time-stop", disabled: run.phase === "attaching" || run.cancelled, onclick: () => { run.cancelled = true; drawTiming(); } }, "Finish now"));
     return;
   }

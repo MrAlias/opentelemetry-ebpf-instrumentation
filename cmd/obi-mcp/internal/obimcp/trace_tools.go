@@ -25,6 +25,8 @@ const (
 	// Many MCP clients give up on a tool call after 60 seconds.
 	maxTraceWait      = 50 * time.Second
 	traceWaitInterval = 3 * time.Second
+
+	rareValueNote = " An argument value looks slow in %s, but too few calls had it to be sure. After more traffic, call again with a higher max_traces, at most 50, and without min_request_ms."
 )
 
 func (s *service) addTraceTools(server *mcp.Server) {
@@ -40,7 +42,7 @@ func (s *service) addTraceTools(server *mcp.Server) {
 	}, s.getTrace)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "analyze_functions",
-		Description: "Measure instrumented functions across recent traces: duration, self time, errors and share of the enclosing request, largest share first. New traces can take about a minute to become searchable: after instrument, set started_after and wait_for_traces instead of calling this repeatedly.",
+		Description: "Measure instrumented functions across recent traces: duration, self time, errors and share of the enclosing request, largest share first. When captured values can be shown, it also names an argument value whose calls are clearly slower. New traces can take about a minute to become searchable: after instrument, set started_after and wait_for_traces instead of calling this repeatedly.",
 		Annotations: readOnly("Analyze functions"),
 	}, s.analyze)
 }
@@ -214,9 +216,22 @@ func (s *service) analyze(ctx context.Context, _ *mcp.CallToolRequest, input ana
 		traces = append(traces, analyzedTrace{id: summary.TraceID, spans: spans})
 	}
 	output.TracesAnalyzed = len(traces)
-	output.Functions = analyzeFunctions(traces, input.ServiceName, input.Functions)
+	output.Functions = analyzeFunctions(traces, input.ServiceName, input.Functions, s.tempo.includeValues)
+	if rare := functionsWithRareSlowCalls(output.Functions); len(rare) != 0 {
+		output.Note = strings.TrimSpace(output.Note + fmt.Sprintf(rareValueNote, strings.Join(rare, ", ")))
+	}
 	output.NotCalled = functionsWithoutSpans(input.Functions, output.Functions)
 	return nil, output, nil
+}
+
+func functionsWithRareSlowCalls(measured []FunctionTiming) []string {
+	var rare []string
+	for i := range measured {
+		if measured[i].needsMoreCalls {
+			rare = append(rare, measured[i].Function)
+		}
+	}
+	return rare
 }
 
 func functionsWithoutSpans(requested []string, measured []FunctionTiming) []string {

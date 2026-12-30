@@ -6,6 +6,7 @@ import { quantile } from "./model.js";
 const slowShare = 0.1;
 const minimumSimilarCalls = 3;
 const minimumSlowdown = 3;
+const minimumMainShare = 0.2;
 
 /** Nanoseconds since the epoch second `base`, which a number can hold exactly. */
 function toNanoseconds(timestamp, base) {
@@ -144,14 +145,14 @@ export function slowest(requests) {
 }
 
 /** The argument value whose calls are all clearly slower than the others, if there is one. */
-export function slowValue(calls) {
+export function slowValue(calls, minimumCalls = minimumSimilarCalls) {
   let best = null;
   const names = new Set(calls.flatMap((call) => Object.keys(call.values || {})).filter((name) => name.startsWith("arg")));
   for (const name of names) {
     for (const value of new Set(calls.map((call) => call.values?.[name]).filter((item) => item !== undefined))) {
       const having = calls.filter((call) => call.values?.[name] === value).map((call) => call.duration_ns);
       const others = calls.filter((call) => call.values?.[name] !== value).map((call) => call.duration_ns);
-      if (having.length < minimumSimilarCalls || others.length < minimumSimilarCalls) continue;
+      if (having.length < minimumCalls || others.length < minimumSimilarCalls) continue;
       const [slow, fast] = [quantile(having, 0.1), quantile(others, 0.9)];
       const slowdown = slow / Math.max(fast, 1);
       if (slowdown < minimumSlowdown || slowdown <= (best?.slowdown || 0)) continue;
@@ -159,4 +160,13 @@ export function slowValue(calls) {
     }
   }
   return best;
+}
+
+/** Whether a main function of the slowest requests has a value that looks slow, in too few calls to be sure. */
+export function needsMoreCalls(requests) {
+  const served = servedRequests(requests);
+  const calls = Map.groupBy(served.flatMap((request) => request.calls), (call) => call.function);
+  return rankFunctions(slowest(served)).some(({ function: name, share }) => (
+    share >= minimumMainShare && !slowValue(calls.get(name)) && slowValue(calls.get(name), 1) !== null
+  ));
 }

@@ -22,6 +22,11 @@ type FunctionTiming struct {
 	MedianSelfMS    float64  `json:"median_self_ms" jsonschema:"duration not covered by child spans"`
 	MedianShare     float64  `json:"median_share_of_request" jsonschema:"fraction of the enclosing request spent in this function, summed over its calls; 0 when calls have no enclosing request"`
 	SlowestTraceIDs []string `json:"slowest_trace_ids"`
+
+	SlowValue *SlowValue `json:"slow_value,omitempty" jsonschema:"argument value whose calls are clearly slower than the others; only with -include-values"`
+
+	// needsMoreCalls tells that a value looks slow, in too few calls to be sure.
+	needsMoreCalls bool
 }
 
 type analyzedTrace struct {
@@ -33,6 +38,7 @@ type functionSamples struct {
 	durations, self, shares []float64
 	errors                  int
 	traces                  []traceDuration
+	calls                   []*Span
 }
 
 type traceDuration struct {
@@ -41,7 +47,8 @@ type traceDuration struct {
 }
 
 // analyzeFunctions expects span names to equal function names, as instrument sets them.
-func analyzeFunctions(traces []analyzedTrace, service string, functions []string) []FunctionTiming {
+// It names slow values only when values can be shown.
+func analyzeFunctions(traces []analyzedTrace, service string, functions []string, includeValues bool) []FunctionTiming {
 	samples := make(map[string]*functionSamples, len(functions))
 	for _, function := range functions {
 		samples[function] = &functionSamples{}
@@ -52,7 +59,13 @@ func analyzeFunctions(traces []analyzedTrace, service string, functions []string
 	timings := make([]FunctionTiming, 0, len(functions))
 	for function, sample := range samples {
 		if len(sample.durations) != 0 {
-			timings = append(timings, sample.summarize(function))
+			timing := sample.summarize(function)
+			if includeValues {
+				var rare bool
+				timing.SlowValue, rare = findSlowValue(sample.calls)
+				timing.needsMoreCalls = rare && sample.canDominate()
+			}
+			timings = append(timings, timing)
 		}
 	}
 	slices.SortFunc(timings, func(a, b FunctionTiming) int {
@@ -78,6 +91,7 @@ func collectSamples(trace *analyzedTrace, service string, samples map[string]*fu
 			continue
 		}
 		sample.durations = append(sample.durations, span.DurationMS)
+		sample.calls = append(sample.calls, span)
 		sample.self = append(sample.self, selfTime(span, children[span.id]))
 		if span.Error {
 			sample.errors++
@@ -146,6 +160,12 @@ func (s *functionSamples) summarize(function string) FunctionTiming {
 		MedianMS: median(s.durations), MaxMS: slices.Max(s.durations), MedianSelfMS: median(s.self),
 		MedianShare: math.Round(median(s.shares)*1000) / 1000, SlowestTraceIDs: evidence,
 	}
+}
+
+// canDominate tells whether the function took a large part of any request. Without a request, it can.
+func (s *functionSamples) canDominate() bool {
+	largest := slices.Max(s.shares)
+	return largest == 0 || largest >= minMainShare
 }
 
 func median(values []float64) float64 {

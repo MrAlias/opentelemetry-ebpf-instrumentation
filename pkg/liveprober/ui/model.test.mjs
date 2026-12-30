@@ -220,6 +220,24 @@ test("a value is named only when its calls are clearly slower", () => {
   assert.equal(timing.slowValue([...calls("a", [900, 910]), ...calls("", [1, 2, 3, 2])]), null);
 });
 
+test("timing goes on while a value that looks slow is too rare", () => {
+  const requests = (value, durations, name = "score") => durations.map((duration) => {
+    const call = { function: name, duration_ns: duration, own: duration, values: { arg0: value } };
+    return { duration, calls: [call] };
+  });
+  const usual = requests("card", Array(20).fill(5));
+  assert.equal(timing.needsMoreCalls([...usual, ...requests("gift_card", [130])]), true);
+  assert.equal(timing.needsMoreCalls([...usual, ...requests("gift_card", [130, 131])]), true);
+  assert.equal(timing.needsMoreCalls([...usual, ...requests("gift_card", [130, 131, 132])]), false);
+  assert.equal(timing.needsMoreCalls(usual), false);
+  assert.equal(timing.needsMoreCalls([]), false);
+  // A small function that varies does not explain the slow requests.
+  const small = usual.map((request, index) => ({
+    duration: 1000, calls: [...requests("card", [1000])[0].calls, { function: "tag", duration_ns: index ? 1 : 9, own: index ? 1 : 9, values: { arg0: String(index) } }],
+  }));
+  assert.equal(timing.needsMoreCalls(small), false);
+});
+
 test("CPU time counts toward the service's own function, and to its callees", () => {
   const functions = [
     { symbol: "main.handle", group: "main", name: "handle", own: true },

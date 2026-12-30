@@ -6,6 +6,7 @@ package obimcp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -344,6 +345,57 @@ func TestCapturedValuesAreOptIn(t *testing.T) {
 	require.Equal(t, "FROG20", trace.Spans[2].Attributes["arg0"])
 }
 
+func TestAnalysisNamesSlowValuesOnlyWhenIncluded(t *testing.T) {
+	const functions = 24
+	_, obi := startOBI(t)
+	for _, test := range []struct {
+		name     string
+		slow     int
+		include  bool
+		expected *SlowValue
+		note     string
+	}{
+		{name: "named", slow: 3, include: true, expected: &SlowValue{Argument: "arg1", Value: "gift_card", Calls: 3, MedianMS: 130, OtherMedianMS: 5}},
+		{name: "too rare", slow: 2, include: true, note: "looks slow in risk_score"},
+		{name: "withheld", slow: 3},
+		{name: "too rare and withheld", slow: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var spans []string
+			for i := range functions {
+				method, milliseconds := "card", 5
+				if i < test.slow {
+					method, milliseconds = "gift_card", 130
+				}
+				start := int64(i) * int64(time.Second)
+				spans = append(spans, fmt.Sprintf(`{"spanId":"%016x","name":"risk_score","startTimeUnixNano":"%d","endTimeUnixNano":"%d","attributes":[
+					{"key":"arg0","value":{"stringValue":"order-%d"}},{"key":"arg1","value":{"stringValue":%q}},{"key":"return0","value":{"stringValue":%q}}]}`,
+					i+1, start, start+int64(milliseconds)*int64(time.Millisecond), i, method, method))
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/search", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"traces":[{"traceID":"abc1","startTimeUnixNano":"%d"}]}`, time.Now().UnixNano())
+			})
+			mux.HandleFunc("GET /api/v2/traces/abc1", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"trace":{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"fraud"}}]},"scopeSpans":[{"spans":[%s]}]}]}}`, strings.Join(spans, ","))
+			})
+			tempo := httptest.NewServer(mux)
+			defer tempo.Close()
+
+			session := connect(t, Config{OBIURLs: []string{obi.URL}, TempoURL: tempo.URL, IncludeValues: test.include})
+			result := callTool(t, session, "analyze_functions", map[string]any{"service_name": "fraud", "functions": []string{"risk_score"}})
+			if !test.include {
+				require.NotContains(t, resultText(result), "gift_card")
+				require.NotContains(t, resultText(result), "looks slow")
+			}
+			analysis := callToolOK[analyzeOutput](t, session, "analyze_functions", map[string]any{"service_name": "fraud", "functions": []string{"risk_score"}})
+			require.Equal(t, functions, analysis.Functions[0].Calls)
+			require.Equal(t, test.expected, analysis.Functions[0].SlowValue)
+			require.Contains(t, analysis.Note, test.note)
+		})
+	}
+}
+
 func TestTraceToolsNeedABackend(t *testing.T) {
 	_, obi := startOBI(t)
 	tools, err := connect(t, Config{OBIURLs: []string{obi.URL}}).ListTools(t.Context(), nil)
@@ -408,7 +460,7 @@ func TestAnalysisCountsRecursionOnce(t *testing.T) {
 		{Service: "s", Name: "walk", id: "2", parent: "1", start: 0, end: second / 2, DurationMS: 500},
 		{Service: "s", Name: "walk", id: "3", parent: "2", start: 0, end: second / 4, DurationMS: 250},
 	}
-	timings := analyzeFunctions([]analyzedTrace{{id: "t", spans: spans}}, "s", []string{"walk"})
+	timings := analyzeFunctions([]analyzedTrace{{id: "t", spans: spans}}, "s", []string{"walk"}, false)
 	require.Equal(t, 2, timings[0].Calls)
 	require.InDelta(t, 0.5, timings[0].MedianShare, 0.001)
 }

@@ -415,6 +415,8 @@ When you do not know which function to look at, choose a service and click
 **Time … functions**. For 20 seconds the page puts a span on up to 100 of the functions
 listed, then ranks them by the time that requests spent in each one, without the time spent
 in other listed functions. It also names an argument value whose calls are clearly slower.
+That takes at least three calls with the value. When a value looks slow in fewer calls, timing
+goes on until there are three, for up to 60 seconds in total.
 **Watch** opens the function with that value filled in. Functions called more than 1000
 times a second are left out, and so is work outside a request, such as waiting for the next
 connection. OBI keeps the last 100 calls of each function, so on a busy
@@ -495,7 +497,8 @@ spent on the CPU, without the time in other spans inside it.
 
 [`obi-mcp`](../cmd/obi-mcp/README.md) is an MCP server that lets an AI agent find
 functions, add expiring spans, and analyze the resulting traces through this API. It
-can also preview and apply actions when they are enabled.
+can also preview and apply actions when they are enabled. With `-include-values`, its
+`analyze_functions` tool names a slow argument value by the same rule as the web page.
 
 ## Reload and limits
 

@@ -26,7 +26,7 @@ Workflow:
 2. find_traces to get a baseline of slow or failing requests, when a trace backend is configured.
 3. find_functions to pick at most a few candidates. Start with application code near the reported symptom.
 4. instrument with exact names from find_functions. A pending probe is still loading: poll list_instrumentation until it is attached before you rely on it.
-5. analyze_functions, with started_after set to the active_since of instrument, and wait_for_traces. It waits for fresh traffic, which can take about a minute to become searchable. A function is a likely cause only when it dominates the request in several traces. Set min_request_ms so that normal requests do not dilute the slow ones. Callers include the time of what they call, so compare median_self_ms. Confirm with get_trace.
+5. analyze_functions, with started_after set to the active_since of instrument, and wait_for_traces. It waits for fresh traffic, which can take about a minute to become searchable. A function is a likely cause only when it dominates the request in several traces. Set min_request_ms so that normal requests do not dilute the slow ones, but leave it out to get slow_value, the argument value that makes a function slow, because that compares slow calls with normal ones. Callers include the time of what they call, so compare median_self_ms. Confirm with get_trace.
 6. If nothing stands out, instrument different candidates or go one level deeper.
 7. remove_instrumentation when done. Rules also expire on their own.
 

@@ -126,7 +126,7 @@ address must be on localhost.
 | `remove_instrumentation` | Remove spans or an action that this server created. |
 | `find_traces` | Search recent traces of a service, newest first, or wait for new ones. |
 | `get_trace` | Read one trace as a span tree. |
-| `analyze_functions` | Duration, self time, and share of the request per function. |
+| `analyze_functions` | Duration, self time, and share of the request per function, and the slow argument value with `-include-values`. |
 
 With `-allow-actions`:
 

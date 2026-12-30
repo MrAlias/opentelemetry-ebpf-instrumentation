@@ -43,18 +43,33 @@ that up with `describe_function`.
 
 1. `preview_action` counts the calls it would change, without changing any. The agent can
    narrow a preview in place, which starts the count again.
-2. `apply_action` makes that exact action live. It is refused until the preview has
-   matched a call.
+2. `apply_action` makes that exact action live after you [approve](#approval) it. It is
+   refused until the preview has matched a call.
 3. `remove_instrumentation` restores the original behavior from the next call on.
 
 OBI also needs `dynamic_instrumentation.allow_actions: true`. `install_obi` sets it when
 this flag is set. Live actions on Go, C, C++, and Rust services need Linux 6.18 or newer on the node that
 runs the service. A preview says when it cannot go live.
 
-The server tells the agent to get your approval before `apply_action`, unless you have
-told it to act on its own. That is guidance, not enforcement: to require approval, do
-not auto-approve `apply_action` in your MCP client. A live action expires after 30
-minutes by default and 240 at most.
+### Approval
+
+`apply_action` always asks you first. Your MCP client shows a form that says what
+changes, for which calls, in which service, and for how long. Nothing goes live until you
+choose "Make this change live". A long change takes more than one form, and that choice is
+on the last one. In a terminal, use at least 80 columns so that no line is cut off. The
+same applies when the agent wants to extend a live action. The agent cannot see or answer the form, and its other tools cannot change how a
+service runs. Undoing an action never needs approval.
+
+The form uses [MCP elicitation](https://modelcontextprotocol.io/specification/latest/client/elicitation),
+which Claude Code, VS Code, Cursor, and Codex document. In a client without it, and where
+nobody can answer, such as `claude -p`, the agent cannot make an action live. You can
+still do that yourself in the [web interface](#web-interface).
+
+This protects the MCP tools, not OBI itself: an agent that can also run commands on your
+computer could call the OBI API or the web interface. Do not configure your client to
+answer these forms on its own, for example with an `Elicitation` hook in Claude Code.
+
+A live action expires after 30 minutes by default and 240 at most.
 
 ## Kubernetes
 
@@ -134,7 +149,7 @@ With `-allow-actions`:
 | Tool | Purpose |
 | --- | --- |
 | `preview_action` | Count the calls an action would change, or replace an earlier preview. |
-| `apply_action` | Make a previewed action live, or extend a live one. |
+| `apply_action` | Make a previewed action live, or extend a live one, after you approve it. |
 
 On Kubernetes:
 

@@ -4,10 +4,12 @@
 package obimcp // import "go.opentelemetry.io/obi/cmd/obi-mcp/internal/obimcp"
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +31,7 @@ func (s *service) addActionTools(server *mcp.Server) {
 	}, s.previewAction)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "apply_action",
-		Description: "Make a previewed action change the running service, exactly as it was previewed. Refused until the preview has matched a call. Call it again on a live action to restart its time limit. remove_instrumentation undoes it from the next call on.",
+		Description: "Make a previewed action change the running service, exactly as it was previewed. The MCP client asks the person to approve it first, every time, and nothing changes without their answer. Refused until the preview has matched a call. Call it again on a live action to restart its time limit. remove_instrumentation undoes it from the next call on.",
 		Annotations: &mcp.ToolAnnotations{Title: "Change a running service", DestructiveHint: new(true), OpenWorldHint: new(false)},
 	}, s.applyAction)
 }
@@ -55,7 +57,7 @@ type actionOutput struct {
 	CannotGoLive []OBIError `json:"cannot_go_live,omitempty" jsonschema:"where apply_action will fail, and why"`
 }
 
-func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, input previewActionInput) (*mcp.CallToolResult, actionOutput, error) {
+func (s *service) previewAction(ctx context.Context, request *mcp.CallToolRequest, input previewActionInput) (*mcp.CallToolResult, actionOutput, error) {
 	var output actionOutput
 	if err := validateRule(input.Name, input.TTLMinutes); err != nil {
 		return nil, output, err
@@ -105,6 +107,9 @@ func (s *service) previewAction(ctx context.Context, _ *mcp.CallToolRequest, inp
 	}
 	if len(output.CannotGoLive) != 0 {
 		output.NextStep += " It cannot go live everywhere: see cannot_go_live."
+	}
+	if !canAskPerson(request) {
+		output.NextStep += " You cannot call apply_action from this MCP client, because it cannot ask a person for approval: the user can make the preview live in the web interface of obi-mcp."
 	}
 	return nil, output, nil
 }
@@ -203,39 +208,107 @@ type applyActionInput struct {
 	TTLMinutes int    `json:"ttl_minutes,omitempty" jsonschema:"minutes until the original behavior returns on its own; 30 by default and at most 240"`
 }
 
-func (s *service) applyAction(ctx context.Context, _ *mcp.CallToolRequest, input applyActionInput) (*mcp.CallToolResult, actionOutput, error) {
-	output := actionOutput{RuleID: input.RuleID}
+// applyAction runs twice: the first call asks the person, and the client repeats it with their answer.
+func (s *service) applyAction(ctx context.Context, request *mcp.CallToolRequest, input applyActionInput) (*mcp.CallToolResult, actionOutput, error) {
+	if key := request.Params.RequestState; key != "" {
+		return s.answerApproval(ctx, key, request.Params.InputResponses)
+	}
+	if !canAskPerson(request) {
+		return nil, actionOutput{}, errors.New(noApprovalClient)
+	}
 	if !strings.HasPrefix(input.RuleID, rulePrefix) {
-		return nil, output, errors.New("only an action from preview_action can be applied")
+		return nil, actionOutput{}, errors.New("only an action from preview_action can be applied")
 	}
 	if input.TTLMinutes < 0 || input.TTLMinutes > maxActionMinutes {
-		return nil, output, fmt.Errorf("ttl_minutes must be at most %d", maxActionMinutes)
+		return nil, actionOutput{}, fmt.Errorf("ttl_minutes must be at most %d", maxActionMinutes)
 	}
 	previews, failed, err := s.findActions(ctx, input.RuleID)
 	if err != nil {
-		return nil, output, err
+		return nil, actionOutput{}, err
+	}
+	if err := checkSamePreview(previews); err != nil {
+		return nil, actionOutput{}, err
 	}
 	if err := checkPreviewMatched(previews); err != nil {
-		return nil, output, err
+		return nil, actionOutput{}, err
 	}
+
 	ttl := time.Duration(boundedDefault(input.TTLMinutes, defaultActionMinutes, maxActionMinutes)) * time.Minute
-	targets := make([]actionTarget, 0, len(previews))
+	form, err := newApprovalForm(previews, ttl, parameterNames(ctx, previews))
+	if err != nil {
+		return nil, actionOutput{}, err
+	}
+	pending := pendingAction{form: form, ruleID: input.RuleID, ttl: ttl, unavailable: failed}
 	for i := range previews {
 		live := previews[i].value.Actions[0]
 		live.DryRun, live.TTL = false, ttl.String()
-		targets = append(targets, actionTarget{client: previews[i].client, service: previews[i].value.Service, action: live})
+		pending.targets = append(pending.targets, actionTarget{client: previews[i].client, service: previews[i].value.Service, action: live})
 	}
+	return s.approvals.askPerson(pending), actionOutput{}, nil
+}
 
-	var applied []appliedAction
-	applied, output.OBIErrors, err = applyActions(ctx, input.RuleID, ttl, targets)
-	if err != nil {
-		return nil, output, err
+func (s *service) answerApproval(ctx context.Context, key string, responses mcp.InputResponseMap) (*mcp.CallToolResult, actionOutput, error) {
+	pending, ok := s.approvals.take(key)
+	if !ok {
+		return nil, actionOutput{}, errors.New("the answer came too late, so nothing was changed; check the preview and call apply_action again")
 	}
-	output.OBIErrors = slices.Concat(failed, output.OBIErrors)
+	if err := pending.form.check(responses); err != nil {
+		return nil, actionOutput{}, err
+	}
+	if len(pending.form.pages) > 1 {
+		pending.form.pages = pending.form.pages[1:]
+		return s.approvals.askPerson(pending), actionOutput{}, nil
+	}
+	output, err := applyPending(ctx, pending)
+	return nil, output, err
+}
+
+func applyPending(ctx context.Context, pending pendingAction) (actionOutput, error) {
+	output := actionOutput{RuleID: pending.ruleID}
+	applied, failed, err := applyActions(ctx, pending.ruleID, pending.ttl, pending.targets)
+	if err != nil {
+		return output, err
+	}
+	output.OBIErrors = slices.Concat(pending.unavailable, failed)
 	output.ActiveSince = activeSince()
 	output.Rules = actionRules(applied)
 	output.NextStep = applyNextStep(applied, len(output.OBIErrors) != 0)
-	return nil, output, nil
+	return output, nil
+}
+
+// checkSamePreview makes sure that one message can describe the action on every OBI.
+func checkSamePreview(previews []obiResult[ruleState]) error {
+	first := previews[0].value
+	for i := range previews {
+		action := previews[i].value.Actions[0]
+		action.DryRun, action.TTL = first.Actions[0].DryRun, first.Actions[0].TTL
+		if !reflect.DeepEqual(action, first.Actions[0]) || !bytes.Equal(previews[i].value.Service, first.Service) {
+			return errors.New("the preview differs between OBI instances; remove it and preview the action again")
+		}
+	}
+	return nil
+}
+
+// parameterNames is best effort: the message also makes sense without the names from the source code.
+func parameterNames(ctx context.Context, previews []obiResult[ruleState]) map[string]string {
+	names := map[string]string{}
+	var selectors []Selector
+	if json.Unmarshal(previews[0].value.Service, &selectors) != nil || len(selectors) != 1 {
+		return names
+	}
+	processes, err := previews[0].client.signatures(ctx, selectors[0], previews[0].value.Actions[0].Function)
+	if err != nil {
+		return names
+	}
+	for _, process := range processes {
+		if process.Signature == nil {
+			continue
+		}
+		for _, argument := range process.Signature.Args {
+			names[argument.Name] = argument.Parameter
+		}
+	}
+	return names
 }
 
 func applyNextStep(applied []appliedAction, incomplete bool) string {

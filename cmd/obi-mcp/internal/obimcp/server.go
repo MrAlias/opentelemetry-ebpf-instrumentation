@@ -48,7 +48,7 @@ You can also contain a failure while a permanent fix is on its way, by changing 
 2. Look for a change that keeps the result that callers get now, before one that loses something. A fixed value is right for some calls even when no single value is right for all: when traces show that the function returned the same value every time for the same arguments, skip it for exactly those arguments and return that value. For example, if a shipping quote for arg0 DE and arg1 500 was 1290 in every trace, return 1290 when both match. Compare the arguments and results in several traces, and choose the combination that covers the most failing calls. It only helps that share of the calls, and becomes wrong if the result also depends on something else or changes later, so say so and keep the time limit short. Offer it to the user next to any broader change that loses something. When values are withheld, ask the user or read them from the source.
 3. describe_function for the argument names, types and number of results, then preview_action with the narrowest condition that covers the failing calls. It changes nothing. To try other conditions or values, call it again with the rule_id of that preview, which replaces it and counts from zero.
 4. After traffic, compare matched with calls in list_instrumentation.
-5. Before apply_action, tell the user what will change, for which calls, and what is lost, such as a discount that is not applied. Wait for their approval unless they have already told you to apply mitigations on your own.
+5. Before apply_action, tell the user what will change, for which calls, and what is lost, such as a discount that is not applied. Then call apply_action, which asks the person for approval in a form that you cannot see or answer. This applies even if they told you to mitigate the problem on your own. If they decline, do not try again unless they ask.
 6. Measure the result with find_traces, with started_after set to the active_since of apply_action, and wait_for_traces. remove_instrumentation if it does not help.
 7. Finish with the permanent fix. An action only lasts until its time limit or until shortly after OBI stops, and does not reach pods on nodes that had none when it was created.`
 
@@ -84,6 +84,7 @@ type service struct {
 	cluster *kubeCluster
 
 	allowActions bool
+	approvals    approvals
 }
 
 // NewServer returns an MCP server without connecting to any of the configured endpoints.

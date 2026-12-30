@@ -75,10 +75,15 @@ func connect(t *testing.T, cfg Config) *mcp.ClientSession {
 
 func connectSession(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 	t.Helper()
+	return connectClient(t, server, nil, nil)
+}
+
+func connectClient(t *testing.T, server *mcp.Server, client *mcp.ClientOptions, options *mcp.ClientSessionOptions) *mcp.ClientSession {
+	t.Helper()
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	_, err := server.Connect(t.Context(), serverTransport, nil)
 	require.NoError(t, err)
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), clientTransport, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, client).Connect(t.Context(), clientTransport, options)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 	return session

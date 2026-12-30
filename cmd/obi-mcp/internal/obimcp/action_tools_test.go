@@ -92,7 +92,7 @@ func toolNames(t *testing.T, session *mcp.ClientSession) []string {
 
 func TestActionLifecycle(t *testing.T) {
 	tracer, _, obi := startActionOBI(t, true)
-	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	session := connectApproving(t, obi.URL)
 
 	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
 	require.True(t, tracer.attached.DryRun)
@@ -128,7 +128,7 @@ func TestActionLifecycle(t *testing.T) {
 
 func TestPreviewReplacesEarlierPreview(t *testing.T) {
 	tracer, manager, obi := startActionOBI(t, true)
-	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	session := connectApproving(t, obi.URL)
 	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
 	require.Empty(t, preview.ActiveSince)
 
@@ -205,7 +205,7 @@ func TestDescribeFunction(t *testing.T) {
 func TestPreviewWarnsWhenItCannotGoLive(t *testing.T) {
 	tracer, _, obi := startActionOBI(t, true)
 	tracer.liveError = errors.New("old kernel")
-	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	session := connectApproving(t, obi.URL)
 	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
 	require.Len(t, preview.CannotGoLive, 1)
 	require.Equal(t, "old kernel", preview.CannotGoLive[0].Error)
@@ -214,7 +214,7 @@ func TestPreviewWarnsWhenItCannotGoLive(t *testing.T) {
 func TestActionThatFails(t *testing.T) {
 	tracer, _, obi := startActionOBI(t, true)
 	tracer.canFail, tracer.matched = true, 1
-	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	session := connectApproving(t, obi.URL)
 	described := callToolOK[describeFunctionOutput](t, session, "describe_function", map[string]any{"service": selfSelector(), "function": "main.applyCoupon"})
 	require.True(t, described.Processes[0].Signature.CanFail)
 
@@ -233,7 +233,7 @@ func TestActionThatFails(t *testing.T) {
 func TestApplyActionLeavesNothingBehindOnFailure(t *testing.T) {
 	tracer, manager, obi := startActionOBI(t, true)
 	tracer.matched, tracer.liveError = 1, errors.New("needs Linux 6.18 or newer")
-	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	session := connectApproving(t, obi.URL)
 
 	preview := callToolOK[actionOutput](t, session, "preview_action", bypassCoupon())
 	result := callTool(t, session, "apply_action", map[string]any{"rule_id": preview.RuleID})
@@ -247,7 +247,7 @@ func TestActionsNeedOptIn(t *testing.T) {
 	_, _, obi := startActionOBI(t, false)
 	require.NotContains(t, toolNames(t, connect(t, Config{OBIURLs: []string{obi.URL}})), "preview_action")
 
-	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	session := connectApproving(t, obi.URL)
 	require.Contains(t, toolNames(t, session), "apply_action")
 	result := callTool(t, session, "preview_action", bypassCoupon())
 	require.True(t, result.IsError)
@@ -257,7 +257,7 @@ func TestActionsNeedOptIn(t *testing.T) {
 func TestActionsRejectUnsafeRequests(t *testing.T) {
 	tracer, manager, obi := startActionOBI(t, true)
 	tracer.matched = 1
-	session := connect(t, Config{OBIURLs: []string{obi.URL}, AllowActions: true})
+	session := connectApproving(t, obi.URL)
 	for name, overrides := range map[string]map[string]any{
 		"glob":          {"function": "main.*"},
 		"no effect":     {"skip": nil},
